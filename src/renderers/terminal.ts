@@ -33,7 +33,7 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
   // Header
   out.push('');
   out.push(
-    `${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim('v0.4.0')}  ${c.dim('•')}  ${t(
+    `${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim('v0.4.1')}  ${c.dim('•')}  ${t(
       lang,
       'AI Coding Context Fat Autopsy',
       'AI 编程上下文「含脂率」法医体检仪'

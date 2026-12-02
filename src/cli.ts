@@ -22,7 +22,7 @@ import { startMcpStdioServer } from './mcp/server.js';
 import { c } from './utils/format.js';
 
 const ALL_AGENTS: AgentId[] = ['claude', 'antigravity', 'gemini', 'codex', 'opencode', 'cursor'];
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 interface ParsedCliArgs {
   agents: AgentId[];

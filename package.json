@@ -1,6 +1,6 @@
 {
   "name": "tokenfat",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Diagnose AND cure AI coding context bloat. Zero-config local waste forensics, Token Nutrition Facts card, real-time Elephant Session Guard hook & painless /handoff for Claude Code, Gemini CLI, Codex, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
@@ -19,7 +19,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yihongchen772-alt/tokenfat.git"
+    "url": "git+https://github.com/yihongchen772-alt/tokenfat.git"
   },
   "homepage": "https://github.com/yihongchen772-alt/tokenfat#readme",
   "bugs": {
@@ -27,7 +27,7 @@
   },
   "type": "module",
   "bin": {
-    "tokenfat": "./dist/cli.js"
+    "tokenfat": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

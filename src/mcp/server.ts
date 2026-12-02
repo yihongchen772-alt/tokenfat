@@ -9,7 +9,7 @@ import { formatBytes, formatPct, formatTokens, formatUsd } from '../utils/format
 import { gradeLabel, t } from '../i18n.js';
 
 const ALL_AGENTS: AgentId[] = ['claude', 'antigravity', 'gemini', 'codex', 'opencode', 'cursor'];
-const SERVER_VERSION = '0.3.0';
+const SERVER_VERSION = '0.4.1';
 
 interface JsonRpcRequest {
   jsonrpc?: string;
