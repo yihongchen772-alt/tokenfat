@@ -26,10 +26,10 @@ export interface ClientUninstallResult {
  */
 export function resolveMcpLaunchSpec(): { command: string; args: string[] } {
   const thisFile = fileURLToPath(import.meta.url);
-  // When bundled by tsup, cli.js sits in the same dist/ directory as index.js / cli.js
   const distDir = path.dirname(thisFile);
   const cliJs = path.join(distDir, 'cli.js');
-  if (fs.existsSync(cliJs)) {
+  const isEphemeralNpxCache = /[/\\]_npx[/\\]/i.test(cliJs);
+  if (!isEphemeralNpxCache && fs.existsSync(cliJs)) {
     return { command: process.execPath, args: [cliJs, '--mcp'] };
   }
   return { command: 'npx', args: ['-y', 'tokenfat', '--mcp'] };

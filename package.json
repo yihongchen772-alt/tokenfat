@@ -39,6 +39,7 @@
   },
   "files": [
     "dist",
+    "SKILL.md",
     "README.md",
     "README.zh-CN.md",
     "LICENSE"
@@ -51,6 +52,7 @@
     "dev": "tsx src/cli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "demo": "node dist/cli.js --demo",
     "demo:zh": "node dist/cli.js --demo --lang zh"
   },
