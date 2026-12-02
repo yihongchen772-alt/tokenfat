@@ -8,6 +8,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
+[![npm version](https://img.shields.io/npm/v/tokenfat?style=flat-square&color=cb3837)](https://www.npmjs.com/package/tokenfat)
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![100% Local](https://img.shields.io/badge/隐私承诺-100%25%20纯本地%20%E2%80%A2%20零联网-10b981?style=flat-square)](#隐私与零遥测承诺)
@@ -116,27 +117,23 @@ npx tokenfat --uncure --zh
 ## 快速开始
 
 ```bash
-# 从源码本地运行（发布 npm 后直接 npx tokenfat）
-git clone https://github.com/yihongchen772-alt/tokenfat.git
-cd tokenfat && npm install && npm run build
-
-# 1. 一键全机法医体检（中文）
-node dist/cli.js --zh
+# 1. 一键全机法医体检（免安装，中文）
+npx tokenfat --zh
 
 # 2. 1 秒跑内置多端演示数据
-node dist/cli.js --demo --zh
+npx tokenfat --demo --zh
 
 # 3. 导出高清毒舌「Token 营养成分体检单」PNG（隐私打码防泄密）
-node dist/cli.js --zh --redact --card tokenfat-card.png
+npx tokenfat --zh --redact --card tokenfat-card.png
 
 # 4. 导出 100% 离线单文件交互式 HTML 报告
-node dist/cli.js --zh --html tokenfat-report.html
+npx tokenfat --zh --html tokenfat-report.html
 
 # 5. 一键安装全套主动治疗（实时防大象 + 自动日志瘦身 + /handoff + 三端 MCP）
-node dist/cli.js --zh --cure --apply --strict
+npx tokenfat --zh --cure --apply --strict
 
 # 6. 随时 100% 无损卸载全部改动
-node dist/cli.js --zh --uncure
+npx tokenfat --zh --uncure
 ```
 
 ---

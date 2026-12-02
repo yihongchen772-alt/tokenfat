@@ -8,6 +8,7 @@ Zero-config, 100% local forensic waste autopsy, viral **Token Nutrition Facts** 
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
+[![npm version](https://img.shields.io/npm/v/tokenfat?style=flat-square&color=cb3837)](https://www.npmjs.com/package/tokenfat)
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen?style=flat-square)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![100% Local](https://img.shields.io/badge/privacy-100%25%20local%20%E2%80%A2%200%20network-10b981?style=flat-square)](#privacy--zero-telemetry)
@@ -118,28 +119,24 @@ npx tokenfat --uncure
 ## Quick Start & CLI Reference
 
 ```bash
-# Run from source (or npx once published to npm)
-git clone https://github.com/yihongchen772-alt/tokenfat.git
-cd tokenfat && npm install && npm run build
-
-# 1. Instant local autopsy across all detected clients
-node dist/cli.js
+# 1. Instant local autopsy across all detected clients (zero install!)
+npx tokenfat
 
 # 2. Preview built-in multi-agent demo dataset
-node dist/cli.js --demo
+npx tokenfat --demo
 
 # 3. Export high-DPI "Token Nutrition Facts" PNG card (with prompt redaction)
-node dist/cli.js --redact --card tokenfat-card.png
+npx tokenfat --redact --card tokenfat-card.png
 
 # 4. Export offline single-file interactive HTML drill-down report
-node dist/cli.js --html tokenfat-report.html
+npx tokenfat --html tokenfat-report.html
 
 # 5. Preview & install full Active Cure Suite (Guard + PreToolUse Auto-Diet + /handoff + MCP)
-node dist/cli.js --cure
-node dist/cli.js --cure --apply --strict
+npx tokenfat --cure
+npx tokenfat --cure --apply --strict
 
 # 6. Cleanly uninstall everything
-node dist/cli.js --uncure
+npx tokenfat --uncure
 ```
 
 | Flag | Description |
