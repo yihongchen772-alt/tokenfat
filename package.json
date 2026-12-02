@@ -1,0 +1,67 @@
+{
+  "name": "tokenfat",
+  "version": "0.4.0",
+  "description": "Diagnose AND cure AI coding context bloat. Zero-config local waste forensics, Token Nutrition Facts card, real-time Elephant Session Guard hook & painless /handoff for Claude Code, Gemini CLI, Codex, OpenCode & Cursor.",
+  "keywords": [
+    "claude-code",
+    "gemini-cli",
+    "codex",
+    "opencode",
+    "cursor",
+    "ai-agents",
+    "token-usage",
+    "context-optimization",
+    "llm-cost",
+    "mcp",
+    "cli",
+    "developer-tools"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yihongchen772-alt/tokenfat.git"
+  },
+  "homepage": "https://github.com/yihongchen772-alt/tokenfat#readme",
+  "bugs": {
+    "url": "https://github.com/yihongchen772-alt/tokenfat/issues"
+  },
+  "type": "module",
+  "bin": {
+    "tokenfat": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "demo": "node dist/cli.js --demo",
+    "demo:zh": "node dist/cli.js --demo --lang zh"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsup": "^8.3.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

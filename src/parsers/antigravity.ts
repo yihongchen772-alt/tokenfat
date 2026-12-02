@@ -1,0 +1,311 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  NormalizedSession,
+  NormalizedTurn,
+  StaticConfigItem,
+  ToolCallRecord,
+} from '../types.js';
+import { addUsage, calculateUsageCost, emptyUsage } from '../pricing.js';
+import { estimateMcpSchemaTokens, estimateTokens } from '../utils/tokens.js';
+import {
+  getAntigravityBrainDir,
+  getAntigravityConfigDir,
+  safeReadText,
+  safeStat,
+  walkFiles,
+} from '../utils/paths.js';
+
+export interface AntigravityStaticContribution {
+  items: StaticConfigItem[];
+  mcpServers: Array<{ agent: 'antigravity'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  skills: Array<{ agent: 'antigravity'; name: string; sourcePath: string; estimatedTokens: number }>;
+}
+
+/**
+ * Parses Google Antigravity transcript.jsonl files located at:
+ *   ~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl
+ *
+ * Verified schema:
+ * - USER_INPUT: { type: "USER_INPUT", content: "...", created_at: ISO }
+ * - PLANNER_RESPONSE: { input_tokens (non-cached), cache_read_tokens, output_tokens, tool_calls: [{ name, args }], created_at }
+ * - GENERIC: { content: "...", created_at } (captures subsequent tool response sizes)
+ */
+export function parseAntigravityTranscriptContent(
+  content: string,
+  conversationId: string,
+  sourceFile?: string
+): NormalizedSession | null {
+  const lines = content.split('\n');
+  const turns: NormalizedTurn[] = [];
+  const totalUsage = emptyUsage();
+  let totalCostUsd = 0;
+  let lastUserPrompt: string | undefined;
+  let projectName = `agy:${conversationId.slice(0, 8)}`;
+
+  const parsedLines: Array<Record<string, unknown>> = [];
+  for (const line of lines) {
+    if (!line || line[0] !== '{') continue;
+    try {
+      parsedLines.push(JSON.parse(line) as Record<string, unknown>);
+    } catch {
+      continue;
+    }
+  }
+
+  for (let i = 0; i < parsedLines.length; i++) {
+    const obj = parsedLines[i];
+    const type = String(obj.type ?? '');
+    const ts =
+      typeof obj.created_at === 'string'
+        ? Date.parse(obj.created_at)
+        : typeof obj.created_at === 'number'
+          ? obj.created_at
+          : 0;
+
+    if (type === 'USER_INPUT' && typeof obj.content === 'string') {
+      const cleaned = obj.content
+        .replace(/<\/?USER_REQUEST>/gi, '')
+        .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
+        .trim();
+      if (cleaned) lastUserPrompt = cleaned;
+      continue;
+    }
+
+    if (type === 'PLANNER_RESPONSE') {
+      const nonCachedIn = Number(obj.input_tokens || 0);
+      const cacheRead = Number(obj.cache_read_tokens || 0);
+      const output = Number(obj.output_tokens || 0);
+      if (nonCachedIn === 0 && cacheRead === 0 && output === 0) continue;
+
+      const model =
+        typeof obj.model === 'string'
+          ? obj.model
+          : typeof obj.model_name === 'string'
+            ? obj.model_name
+            : 'gemini-3-pro';
+
+      const usage = emptyUsage();
+      usage.inputTokens = nonCachedIn;
+      usage.cacheReadTokens = cacheRead;
+      usage.outputTokens = output;
+
+      // Pair tool_calls with immediately following GENERIC tool outputs
+      const rawCalls = Array.isArray(obj.tool_calls) ? (obj.tool_calls as Array<Record<string, unknown>>) : [];
+      const toolCalls: ToolCallRecord[] = [];
+
+      // Collect following GENERIC steps until the next PLANNER_RESPONSE or USER_INPUT
+      const followingGenerics: Array<Record<string, unknown>> = [];
+      for (let j = i + 1; j < parsedLines.length; j++) {
+        const nt = String(parsedLines[j].type ?? '');
+        if (nt === 'PLANNER_RESPONSE' || nt === 'USER_INPUT') break;
+        if (nt === 'GENERIC') followingGenerics.push(parsedLines[j]);
+      }
+
+      for (let k = 0; k < rawCalls.length; k++) {
+        const tc = rawCalls[k];
+        const name = String(tc.name ?? 'tool');
+        const args = (tc.args && typeof tc.args === 'object' ? tc.args : {}) as Record<string, unknown>;
+        const gen = followingGenerics[k];
+        const resultText = typeof gen?.content === 'string' ? gen.content : '';
+
+        const filePath =
+          typeof args.Path === 'string'
+            ? args.Path
+            : typeof args.file_path === 'string'
+              ? args.file_path
+              : typeof args.path === 'string'
+                ? args.path
+                : undefined;
+        const command =
+          typeof args.CommandLine === 'string'
+            ? args.CommandLine
+            : typeof args.command === 'string'
+              ? args.command
+              : undefined;
+
+        if (filePath && projectName.startsWith('agy:') && filePath.startsWith('/')) {
+          const parts = filePath.split('/').filter(Boolean);
+          if (parts.length >= 3) projectName = parts[2];
+        }
+
+        const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(name);
+        toolCalls.push({
+          id: `agy-${i}-${k}`,
+          name,
+          mcpServer: mcpMatch ? mcpMatch[1] : undefined,
+          filePath,
+          command,
+          resultChars: resultText.length,
+          resultTokens: estimateTokens(resultText),
+          isError: gen?.status === 'ERROR' || /Command exited with code [1-9]/i.test(resultText.slice(0, 200)),
+          preview: resultText.slice(0, 120),
+        });
+      }
+
+      const costUsd = calculateUsageCost(usage, model);
+      addUsage(totalUsage, usage);
+      totalCostUsd += costUsd;
+
+      turns.push({
+        index: turns.length,
+        timestamp: ts,
+        model,
+        userPrompt: lastUserPrompt,
+        userPromptChars: lastUserPrompt?.length ?? 0,
+        usage,
+        costUsd,
+        isEstimatedCost: true, // Antigravity uses plan/API-equivalent pricing
+        toolCalls,
+        contextWindowUsed: usage.inputTokens + usage.cacheReadTokens,
+      });
+      lastUserPrompt = undefined;
+    }
+  }
+
+  if (turns.length === 0) return null;
+  const validTs = turns.map((t) => t.timestamp).filter((t) => t > 0);
+  return {
+    id: conversationId,
+    agent: 'antigravity',
+    mode: 'forensic',
+    projectPath: projectName,
+    projectName,
+    startedAt: validTs.length > 0 ? Math.min(...validTs) : 0,
+    endedAt: validTs.length > 0 ? Math.max(...validTs) : 0,
+    model: turns[turns.length - 1]?.model ?? 'gemini-3-pro',
+    turns,
+    totalUsage,
+    totalCostUsd,
+    isEstimatedCost: true,
+    sourceFile,
+  };
+}
+
+export function scanAntigravitySessions(
+  homeDir: string,
+  cutoffMs: number,
+  projectFilter?: string
+): NormalizedSession[] {
+  const brainDir = getAntigravityBrainDir(homeDir);
+  if (!fs.existsSync(brainDir)) return [];
+
+  let convDirs: fs.Dirent[];
+  try {
+    convDirs = fs.readdirSync(brainDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const sessions: NormalizedSession[] = [];
+  for (const d of convDirs) {
+    if (!d.isDirectory()) continue;
+    const transcriptPath = path.join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+    const st = safeStat(transcriptPath);
+    if (!st || st.mtimeMs < cutoffMs || st.size > 40_000_000) continue;
+
+    let text: string;
+    try {
+      text = fs.readFileSync(transcriptPath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    const session = parseAntigravityTranscriptContent(text, d.name, transcriptPath);
+    if (!session) continue;
+    if (session.endedAt > 0 && session.endedAt < cutoffMs) continue;
+    if (projectFilter && !session.projectPath.toLowerCase().includes(projectFilter.toLowerCase())) {
+      continue;
+    }
+    sessions.push(session);
+  }
+
+  return sessions;
+}
+
+export function scanAntigravityStatic(homeDir: string, cwd: string): AntigravityStaticContribution {
+  const items: StaticConfigItem[] = [];
+  const mcpServers: AntigravityStaticContribution['mcpServers'] = [];
+  const skills: AntigravityStaticContribution['skills'] = [];
+  const seenMcp = new Set<string>();
+  const cfgDir = getAntigravityConfigDir(homeDir);
+
+  // 1. ~/.gemini/config/mcp_config.json
+  const mcpPath = path.join(cfgDir, 'mcp_config.json');
+  const mcpText = safeReadText(mcpPath);
+  if (mcpText && mcpText.trim()) {
+    try {
+      const json = JSON.parse(mcpText) as Record<string, unknown>;
+      const servers = json.mcpServers as Record<string, unknown> | undefined;
+      if (servers && typeof servers === 'object') {
+        const names = Object.keys(servers);
+        for (const name of names) {
+          if (!seenMcp.has(name)) {
+            seenMcp.add(name);
+            mcpServers.push({
+              agent: 'antigravity',
+              name,
+              sourcePath: mcpPath,
+              estimatedSchemaTokens: estimateMcpSchemaTokens(name),
+            });
+          }
+        }
+        if (names.length > 0) {
+          items.push({
+            agent: 'antigravity',
+            kind: 'mcp',
+            name: '~/.gemini/config/mcp_config.json',
+            path: mcpPath,
+            bytes: Buffer.byteLength(mcpText, 'utf8'),
+            estimatedTokens: names.reduce((s, n) => s + estimateMcpSchemaTokens(n), 0),
+            serverCount: names.length,
+            mcpServers: names,
+          });
+        }
+      }
+    } catch {
+      // ignore invalid or empty JSON
+    }
+  }
+
+  // 2. ~/.gemini/config/rules/*.md & .agents/rules/*.md
+  for (const rulesDir of [path.join(cfgDir, 'rules'), path.join(cwd, '.agents', 'rules')]) {
+    const ruleFiles = walkFiles(rulesDir, (p) => p.endsWith('.md'), 2, 100);
+    for (const rf of ruleFiles) {
+      const text = safeReadText(rf);
+      if (!text) continue;
+      items.push({
+        agent: 'antigravity',
+        kind: 'rules',
+        name: `rule:${path.basename(rf)}`,
+        path: rf,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        estimatedTokens: estimateTokens(text),
+        lines: text.split('\n').length,
+      });
+    }
+  }
+
+  // 3. ~/.gemini/config/skills/*/SKILL.md & .agents/skills/*/SKILL.md
+  for (const skillsRoot of [path.join(cfgDir, 'skills'), path.join(cwd, '.agents', 'skills')]) {
+    const skillFiles = walkFiles(skillsRoot, (p) => path.basename(p) === 'SKILL.md', 3, 200);
+    for (const sf of skillFiles) {
+      const text = safeReadText(sf);
+      if (!text) continue;
+      const skillName = path.basename(path.dirname(sf));
+      const tokens = estimateTokens(text);
+      skills.push({ agent: 'antigravity', name: skillName, sourcePath: sf, estimatedTokens: tokens });
+      items.push({
+        agent: 'antigravity',
+        kind: 'skill',
+        name: `skill:${skillName}`,
+        path: sf,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        estimatedTokens: tokens,
+        lines: text.split('\n').length,
+      });
+    }
+  }
+
+  return { items, mcpServers, skills };
+}
