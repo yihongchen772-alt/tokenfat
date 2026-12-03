@@ -1,6 +1,6 @@
 {
   "name": "tokenfat",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Invisible context compression, lossless auto-compaction anchors, whole-folder/large-file smart digest, startup tax diet, and verified before-vs-after token savings for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
