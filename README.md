@@ -29,24 +29,24 @@ npx tokenfat --cure --apply --strict  # 2. Activate live auto-diet + Guard Hooks
 
 ---
 
-## Visual Preview & Real-World Effect
+## Visual Preview & Real-World Effect (Apple iOS Style)
 
-### 1. Instant Forensic Autopsy in Terminal (`< 2s`, 0 Network, \$0 API Cost)
+### 1. Context Health Autopsy & Live In-Chat Active Cure
 
 <p align="center">
-  <img src="./docs/terminal-preview-en.png" alt="tokenfat Terminal Autopsy Preview" width="840" />
+  <img src="./docs/ios-cover-en.png" alt="tokenfat Apple iOS Style Overview" width="880" />
 </p>
 
-### 2. Shareable "Token Nutrition Facts" Card (`--card`)
+### 2. Shareable "Token Nutrition Facts" Card (`npx tokenfat --card`)
 
 <p align="center">
-  <img src="./docs/demo-card-en.png" alt="tokenfat Token Nutrition Facts Card" width="520" />
+  <img src="./docs/demo-card-en.png" alt="tokenfat Apple Health Token Nutrition Facts Card" width="520" />
 </p>
 
-### 3. Active Cure Real-World Effect: Before vs After (`--cure --apply --strict`)
+### 3. Four Automated Guardrails: Before vs After (`npx tokenfat --cure --apply --strict`)
 
 <p align="center">
-  <img src="./docs/cure-effect-en.png" alt="tokenfat Active Cure Before vs After Effect" width="860" />
+  <img src="./docs/ios-bento-en.png" alt="tokenfat Apple Bento Before vs After Effect" width="880" />
 </p>
 
 ---

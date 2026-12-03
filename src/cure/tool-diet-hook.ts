@@ -158,6 +158,7 @@ process.exit(exitCode);
 function buildSharedMatcherInlineCode(): string {
   return `
 const NOISE_FILE_REGEX = /(?:^|[/\\\\])(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock|poetry\\.lock|composer\\.lock|.*\\.min\\.(?:js|css)|.*\\.js\\.map|.*\\.css\\.map)$/i;
+const BINARY_MEDIA_REGEX = /\\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|pdf|mp4|mov|webm|mp3|wav|m4a|zip|tar|gz|dmg|woff2?|ttf|otf|sqlite3?|db)$/i;
 const HUGE_FILE_BYTES = 250 * 1024;
 
 function shouldAutoDietCommand(rawCommand) {
@@ -237,7 +238,7 @@ if (toolName === 'Read' && typeof toolInput.file_path === 'string') {
     process.exit(2);
   }
 
-  if (!hasLimit && fs.existsSync(fp)) {
+  if (!hasLimit && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
     try {
       const st = fs.statSync(fp);
       if (st.isFile() && st.size > HUGE_FILE_BYTES) {
@@ -321,7 +322,7 @@ if (name === 'read_file' && typeof args.Path === 'string') {
     process.exit(0);
   }
 
-  if (!hasBoundedRange && fs.existsSync(fp)) {
+  if (!hasBoundedRange && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
     try {
       const st = fs.statSync(fp);
       if (st.isFile() && st.size > HUGE_FILE_BYTES) {

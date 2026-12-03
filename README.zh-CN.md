@@ -29,24 +29,24 @@ npx tokenfat --zh --cure --apply --strict # 2. 一键开启对话中全自动治
 
 ---
 
-## 效果实拍与对比展示
+## 效果实拍与对比展示（Apple iOS 风格视觉）
 
-### 1. 终端一屏法医体检（`< 2s` 出结果，0 联网，0 模型费）
+### 1. 上下文健康度法医体检 & 对话中实时主动治疗
 
 <p align="center">
-  <img src="./docs/terminal-preview-zh.png" alt="tokenfat 中文终端法医体检效果" width="840" />
+  <img src="./docs/ios-cover-zh.png" alt="tokenfat 苹果风格总览图" width="880" />
 </p>
 
-### 2. 一键导出毒舌「Token 营养成分体检单」高清分享图（`--card`）
+### 2. 一键导出 Apple Health 风格「Token 营养成分体检单」（`npx tokenfat --zh --card`）
 
 <p align="center">
-  <img src="./docs/demo-card-zh.png" alt="tokenfat 中文营养成分体检单卡片" width="520" />
+  <img src="./docs/demo-card-zh.png" alt="tokenfat 中文苹果风格营养成分体检单" width="520" />
 </p>
 
-### 3. 主动治疗效果实测：Before vs After（`--cure --apply --strict`）
+### 3. 四层全自动守卫实测效果：Before vs After（`npx tokenfat --zh --cure --apply --strict`）
 
 <p align="center">
-  <img src="./docs/cure-effect-zh.png" alt="tokenfat 主动治疗 Before vs After 效果对比" width="860" />
+  <img src="./docs/ios-bento-zh.png" alt="tokenfat 四层主动治疗 Bento 对比图" width="880" />
 </p>
 
 ---

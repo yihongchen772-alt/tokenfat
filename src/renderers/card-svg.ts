@@ -10,84 +10,93 @@ import {
   truncate,
 } from '../utils/format.js';
 
-function gradeColors(grade: FatGrade): { bg: string; fg: string; accent: string } {
+function gradeColors(grade: FatGrade): { bg: string; softBg: string; fg: string; ringStart: string; ringEnd: string } {
   switch (grade) {
     case 'A':
-      return { bg: '#059669', fg: '#ffffff', accent: '#10b981' };
+      return { bg: '#34c759', softBg: '#e6f9ec', fg: '#1e9e49', ringStart: '#34c759', ringEnd: '#30d158' };
     case 'B':
-      return { bg: '#0d9488', fg: '#ffffff', accent: '#14b8a6' };
+      return { bg: '#007aff', softBg: '#e5f1ff', fg: '#0066d6', ringStart: '#34c759', ringEnd: '#007aff' };
     case 'C':
-      return { bg: '#d97706', fg: '#ffffff', accent: '#f59e0b' };
+      return { bg: '#ff9500', softBg: '#fff4e5', fg: '#cc7700', ringStart: '#ffcc00', ringEnd: '#ff9500' };
     case 'D':
-      return { bg: '#ea580c', fg: '#ffffff', accent: '#f97316' };
+      return { bg: '#ff6b00', softBg: '#fff0e6', fg: '#d95300', ringStart: '#ff9500', ringEnd: '#ff3b30' };
     case 'F':
-      return { bg: '#dc2626', fg: '#ffffff', accent: '#ef4444' };
+      return { bg: '#ff3b30', softBg: '#ffebe9', fg: '#d70015', ringStart: '#ff9500', ringEnd: '#ff3b30' };
   }
 }
 
+const ROW_HIG_COLORS = ['#ff3b30', '#ff9500', '#007aff', '#af52de', '#34c759'];
+
 /**
- * Generates an editorial, FDA-inspired "Token Nutrition Facts" receipt card as clean SVG.
- * Designed specifically for crisp high-DPI sharing on X/Twitter, Reddit, V2EX, Jike & Xiaohongshu.
+ * Generates an Apple iOS / Apple Health inspired "Token Nutrition Facts" scorecard SVG.
+ * Crisp pearl backdrop, frosted squircle cards, Apple Activity Ring gauge, and HIG typography.
  */
 export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string {
-  const W = 860;
-  const H = 1140;
-  const pad = 42;
+  const W = 880;
+  const H = 1160;
+  const pad = 44;
   const innerW = W - pad * 2;
   const gc = gradeColors(report.grade);
 
   const fontSans =
     lang === 'zh'
-      ? "'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', -apple-system, Helvetica, Arial, sans-serif"
-      : "'Helvetica Neue', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif";
+      ? "'PingFang SC', 'SF Pro Display', 'Hiragino Sans GB', 'Noto Sans CJK SC', -apple-system, sans-serif"
+      : "'SF Pro Display', 'Helvetica Neue', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif";
   const fontMono = "'SF Mono', 'JetBrains Mono', 'Menlo', 'Consolas', monospace";
 
   const title = t(lang, 'Token Nutrition Facts', 'Token 营养成分体检单');
   const subtitle = t(
     lang,
-    `Serving Size: ${report.totalSessions} Sessions (${report.totalTurns} Turns · Last ${report.windowDays}d)`,
-    `检测样本：${report.totalSessions} 个会话（${report.totalTurns} 轮对话 · 近 ${report.windowDays} 天）`
+    `${report.totalSessions} Sessions · ${report.totalTurns} Turns · Last ${report.windowDays} Days`,
+    `${report.totalSessions} 个会话 · ${report.totalTurns} 轮对话 · 近 ${report.windowDays} 天`
   );
   const agentsList =
-    report.agentSummaries.map((a) => a.label).join('  ·  ') || 'Claude Code · Gemini CLI · Codex · Cursor';
+    report.agentSummaries.map((a) => a.label).join('  ·  ') || 'Claude Code · Antigravity · Codex · Gemini CLI · Cursor';
 
   const personaTitle = lang === 'zh' ? report.persona.titleZh : report.persona.titleEn;
-  const personaRoast = truncate(lang === 'zh' ? report.persona.roastZh : report.persona.roastEn, lang === 'zh' ? 38 : 74);
+  const personaRoast = truncate(lang === 'zh' ? report.persona.roastZh : report.persona.roastEn, lang === 'zh' ? 36 : 70);
 
-  // Top 5 waste categories for Nutrition Facts table
+  // Activity Ring math: r=64 -> circumference = 402.1
+  const ringCirc = 402.1;
+  const ringDash = Math.max(24, Math.min(ringCirc, Math.round((report.fatPct / 100) * ringCirc)));
+
+  // Top 5 waste categories inside iOS inset grouped container
   const rows = report.categories.slice(0, 5);
   const maxRowCost = Math.max(...rows.map((r) => r.wastedCostUsd), 0.01);
 
   let rowsSvg = '';
-  let rowY = 472;
+  let rowY = 486;
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    const label = escapeXml(truncate(lang === 'zh' ? r.labelZh : r.labelEn, 28));
+    const dotColor = ROW_HIG_COLORS[i % ROW_HIG_COLORS.length];
+    const label = escapeXml(truncate(lang === 'zh' ? r.labelZh : r.labelEn, 26));
     const pctStr = escapeXml(formatPct(r.shareOfWastePct));
     const costStr = escapeXml(formatUsd(r.wastedCostUsd));
     const tokStr = escapeXml(`${formatTokens(r.wastedTokens)} tok · ${r.incidentCount}x`);
-    const barW = Math.max(10, Math.round((r.wastedCostUsd / maxRowCost) * 195));
+    const barW = Math.max(10, Math.round((r.wastedCostUsd / maxRowCost) * 165));
 
     rowsSvg += `
       <g transform="translate(0, ${rowY})">
-        <text x="${pad + 18}" y="0" font-family="${fontSans}" font-size="19" font-weight="700" fill="#111827">${label}</text>
-        <text x="${pad + 18}" y="22" font-family="${fontMono}" font-size="13" fill="#6b7280">${tokStr}</text>
-        <rect x="${pad + 355}" y="-14" width="195" height="14" rx="4" fill="#e5e7eb"/>
-        <rect x="${pad + 355}" y="-14" width="${barW}" height="14" rx="4" fill="${i === 0 ? gc.bg : '#111827'}"/>
-        <text x="${W - pad - 115}" y="0" text-anchor="end" font-family="${fontMono}" font-size="19" font-weight="800" fill="${i === 0 ? gc.bg : '#111827'}">${costStr}</text>
-        <text x="${W - pad - 18}" y="0" text-anchor="end" font-family="${fontMono}" font-size="17" font-weight="700" fill="#374151">${pctStr}</text>
-        <line x1="${pad + 18}" y1="36" x2="${W - pad - 18}" y2="36" stroke="#d1d5db" stroke-width="1.5"/>
+        <circle cx="${pad + 46}" cy="-5" r="5.5" fill="${dotColor}"/>
+        <text x="${pad + 64}" y="0" font-family="${fontSans}" font-size="17" font-weight="700" fill="#1d1d1f">${label}</text>
+        <text x="${pad + 64}" y="20" font-family="${fontMono}" font-size="12" fill="#86868b">${tokStr}</text>
+        <rect x="${pad + 392}" y="-11" width="165" height="11" rx="5.5" fill="#e5e5ea"/>
+        <rect x="${pad + 392}" y="-11" width="${barW}" height="11" rx="5.5" fill="${dotColor}"/>
+        <text x="${W - pad - 110}" y="0" text-anchor="end" font-family="${fontMono}" font-size="17" font-weight="800" fill="#1d1d1f">${costStr}</text>
+        <text x="${W - pad - 42}" y="0" text-anchor="end" font-family="${fontMono}" font-size="15" font-weight="600" fill="#6e6e73">${pctStr}</text>
+        ${i < rows.length - 1 ? `<line x1="${pad + 64}" y1="33" x2="${W - pad - 42}" y2="33" stroke="#e5e5ea" stroke-width="1"/>` : ''}
       </g>`;
-    rowY += 62;
+    rowY += 58;
   }
 
   // Highlight Box 1: Most Expensive Single Prompt
   const expPrompt = report.mostExpensivePrompt;
   const promptQuote = expPrompt
-    ? escapeXml(`"${truncate(expPrompt.promptText, lang === 'zh' ? 28 : 48)}"`)
+    ? escapeXml(`"${truncate(expPrompt.promptText, lang === 'zh' ? 28 : 44)}"`)
     : escapeXml(t(lang, 'No single-message blowups detected', '未检测到单句天价消费'));
+  const promptPrice = expPrompt ? escapeXml(formatUsd(expPrompt.turnCostUsd)) : '$0.00';
   const promptMeta = expPrompt
-    ? escapeXml(`${formatUsd(expPrompt.turnCostUsd)}  ·  ${expPrompt.agent}  ·  ${expPrompt.projectName}`)
+    ? escapeXml(`${expPrompt.agent.toUpperCase()}  ·  ${expPrompt.projectName}  ·  CTX ${formatTokens(expPrompt.contextTokens)}`)
     : '';
 
   // Highlight Box 2: Zombie MCPs / Cursor Disk / Secret Alert
@@ -102,7 +111,7 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
             `${zombieMcps.length} 个僵尸 MCP（0 调用）：${uniqueZombieNames.slice(0, 5).join(', ')}${uniqueZombieNames.length > 5 ? ` +${uniqueZombieNames.length - 5}` : ''}`
           )
         )
-      : escapeXml(t(lang, '0 Zombie MCPs — clean config!', '0 个僵尸 MCP，配置很干净！'));
+      : escapeXml(t(lang, '0 Zombie MCPs — clean config', '0 个僵尸 MCP，配置很干净'));
 
   const extraLine = report.staticAudit.cursorDisk
     ? escapeXml(
@@ -116,7 +125,7 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
       ? escapeXml(
           t(
             lang,
-            `SECURITY ALERT: ${report.staticAudit.secretLeaks.length} potential plaintext secret(s) in local config`,
+            `SECURITY: ${report.staticAudit.secretLeaks.length} potential plaintext secret(s) detected in local config`,
             `安全红灯：本地配置检出 ${report.staticAudit.secretLeaks.length} 处疑似明文密钥`
           )
         )
@@ -132,97 +141,108 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
   const dietBeforeAfter = escapeXml(
     t(
       lang,
-      `DIET PLAN: ${formatUsd(rx.beforeMonthlyUsd)}/mo  ->  ${formatUsd(rx.afterMonthlyUsd)}/mo  (Save ${formatUsd(rx.estimatedMonthlySavingsUsd)}/mo · -${formatPct(rx.estimatedSavingsPct)})`,
-      `一键瘦身预计：${formatUsd(rx.beforeMonthlyUsd)}/月  ->  ${formatUsd(rx.afterMonthlyUsd)}/月  （省 ${formatUsd(rx.estimatedMonthlySavingsUsd)}/月 · -${formatPct(rx.estimatedSavingsPct)}）`
+      `DIET PROJECTION:  ${formatUsd(rx.beforeMonthlyUsd)}/mo  ->  ${formatUsd(rx.afterMonthlyUsd)}/mo  (Save ${formatUsd(rx.estimatedMonthlySavingsUsd)}/mo · -${formatPct(rx.estimatedSavingsPct)})`,
+      `主动治疗预计：${formatUsd(rx.beforeMonthlyUsd)}/月  ->  ${formatUsd(rx.afterMonthlyUsd)}/月  （月省 ${formatUsd(rx.estimatedMonthlySavingsUsd)} · -${formatPct(rx.estimatedSavingsPct)}）`
     )
   );
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="iosBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f5f5f7"/>
+      <stop offset="55%" stop-color="#f7f9fc"/>
+      <stop offset="100%" stop-color="#ecf2fa"/>
     </linearGradient>
-    <filter id="cardShadow" x="-5%" y="-5%" width="110%" height="110%">
-      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.38"/>
+    <radialGradient id="orbA" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#007aff" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#007aff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orbB" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="${gc.ringEnd}" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="${gc.ringEnd}" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="${gc.ringStart}"/>
+      <stop offset="100%" stop-color="${gc.ringEnd}"/>
+    </linearGradient>
+    <filter id="iosCardShadow" x="-10%" y="-10%" width="120%" height="122%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#1d1d1f" flood-opacity="0.09"/>
     </filter>
   </defs>
 
-  <!-- Sleek dark slate canvas -->
-  <rect width="${W}" height="${H}" fill="url(#bgGrad)"/>
+  <!-- Apple Pearl Canvas + Luminous Pastel Orbs -->
+  <rect width="${W}" height="${H}" fill="url(#iosBg)"/>
+  <circle cx="140" cy="140" r="340" fill="url(#orbA)"/>
+  <circle cx="${W - 120}" cy="${H - 160}" r="360" fill="url(#orbB)"/>
 
-  <!-- Subtle dot grid texture -->
-  <circle cx="90" cy="80" r="220" fill="${gc.accent}" opacity="0.10"/>
-  <circle cx="${W - 80}" cy="${H - 90}" r="260" fill="#38bdf8" opacity="0.08"/>
-
-  <!-- Cream-White Brutalist FDA Nutrition Label Card -->
-  <rect x="${pad}" y="${pad}" width="${innerW}" height="${H - pad * 2}" rx="18" fill="#fdfbf7" stroke="#111827" stroke-width="5" filter="url(#cardShadow)"/>
+  <!-- Main Floating iOS Card -->
+  <rect x="${pad}" y="${pad}" width="${innerW}" height="${H - pad * 2}" rx="34" fill="#ffffff" stroke="#e5e5ea" stroke-width="1.4" filter="url(#iosCardShadow)"/>
 
   <!-- Header -->
-  <text x="${pad + 24}" y="${pad + 58}" font-family="${fontSans}" font-size="42" font-weight="900" letter-spacing="-1" fill="#0f172a">${escapeXml(title)}</text>
-  <rect x="${W - pad - 154}" y="${pad + 22}" width="130" height="34" rx="17" fill="#0f172a"/>
-  <text x="${W - pad - 89}" y="${pad + 44}" text-anchor="middle" font-family="${fontMono}" font-size="14" font-weight="700" fill="#38bdf8">tokenfat</text>
+  <text x="${pad + 34}" y="${pad + 60}" font-family="${fontSans}" font-size="36" font-weight="800" letter-spacing="-0.8" fill="#1d1d1f">${escapeXml(title)}</text>
+  <rect x="${W - pad - 144}" y="${pad + 30}" width="110" height="34" rx="17" fill="#1d1d1f"/>
+  <text x="${W - pad - 89}" y="${pad + 52}" text-anchor="middle" font-family="${fontMono}" font-size="13.5" font-weight="800" fill="#ffffff">tokenfat</text>
 
-  <text x="${pad + 24}" y="${pad + 88}" font-family="${fontSans}" font-size="16" font-weight="600" fill="#374151">${escapeXml(subtitle)}</text>
-  <text x="${pad + 24}" y="${pad + 112}" font-family="${fontMono}" font-size="13" fill="#6b7280">${escapeXml(truncate(agentsList, 78))}</text>
+  <text x="${pad + 34}" y="${pad + 89}" font-family="${fontSans}" font-size="15.5" font-weight="600" fill="#6e6e73">${escapeXml(subtitle)}</text>
+  <text x="${pad + 34}" y="${pad + 112}" font-family="${fontMono}" font-size="12.5" fill="#86868b">${escapeXml(truncate(agentsList, 76))}</text>
 
-  <!-- Thick FDA Top Bar -->
-  <rect x="${pad + 20}" y="${pad + 128}" width="${innerW - 40}" height="12" fill="#0f172a"/>
+  <line x1="${pad + 34}" y1="${pad + 132}" x2="${W - pad - 34}" y2="${pad + 132}" stroke="#e5e5ea" stroke-width="1.5"/>
 
-  <!-- Hero Metrics Row -->
-  <text x="${pad + 24}" y="${pad + 164}" font-family="${fontSans}" font-size="15" font-weight="800" fill="#374151">${escapeXml(t(lang, 'AMOUNT OF PURE FAT (WASTED SPEND)', '纯冤枉钱与上下文含脂率'))}</text>
+  <!-- Hero Apple Activity Ring + Metrics -->
+  <g transform="translate(${pad + 104}, ${pad + 220})">
+    <circle cx="0" cy="0" r="64" fill="none" stroke="#f2f2f7" stroke-width="18"/>
+    <circle cx="0" cy="0" r="64" fill="none" stroke="url(#ringGrad)" stroke-width="18" stroke-linecap="round"
+      stroke-dasharray="${ringDash} ${ringCirc}" transform="rotate(-90)"/>
+    <text x="0" y="6" text-anchor="middle" font-family="${fontSans}" font-size="26" font-weight="800" fill="#1d1d1f">${escapeXml(formatPct(report.fatPct))}</text>
+    <text x="0" y="25" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" fill="#86868b">${escapeXml(t(lang, 'FAT', '含脂率'))}</text>
+  </g>
 
-  <!-- Big Fat % -->
-  <text x="${pad + 24}" y="${pad + 236}" font-family="${fontSans}" font-size="76" font-weight="900" letter-spacing="-2" fill="${gc.bg}">${escapeXml(formatPct(report.fatPct))}</text>
+  <text x="${pad + 204}" y="${pad + 186}" font-family="${fontSans}" font-size="13.5" font-weight="700" fill="#86868b">${escapeXml(t(lang, 'PURE WASTE / TOTAL SPEND', '纯冤枉钱 / 总账单'))}</text>
+  <text x="${pad + 204}" y="${pad + 234}" font-family="${fontMono}" font-size="38" font-weight="800" letter-spacing="-1" fill="${gc.bg}">${escapeXml(formatUsd(report.totalWastedCostUsd))} <tspan font-size="22" fill="#86868b" font-weight="600">/ ${escapeXml(formatUsd(report.totalCostUsd))}</tspan></text>
+  <text x="${pad + 204}" y="${pad + 266}" font-family="${fontSans}" font-size="14" font-weight="600" fill="#3a3a3c">${escapeXml(t(lang, `Cache Hit ${formatPct(report.cacheHitRatePct)}  ·  ${formatTokens(report.totalTokens)} tokens`, `缓存命中率 ${formatPct(report.cacheHitRatePct)}  ·  共 ${formatTokens(report.totalTokens)} tok`))}</text>
 
-  <!-- Spend & Waste stack -->
-  <text x="${pad + 295}" y="${pad + 198}" font-family="${fontSans}" font-size="15" font-weight="700" fill="#6b7280">${escapeXml(t(lang, 'WASTED / TOTAL BILL', '浪费金额 / 总账单'))}</text>
-  <text x="${pad + 295}" y="${pad + 234}" font-family="${fontMono}" font-size="30" font-weight="900" fill="#0f172a">${escapeXml(formatUsd(report.totalWastedCostUsd))} <tspan font-size="20" fill="#6b7280" font-weight="600">/ ${escapeXml(formatUsd(report.totalCostUsd))}</tspan></text>
+  <!-- Apple Grade Badge Pill -->
+  <rect x="${W - pad - 166}" y="${pad + 162}" width="132" height="96" rx="22" fill="${gc.softBg}"/>
+  <text x="${W - pad - 100}" y="${pad + 188}" text-anchor="middle" font-family="${fontSans}" font-size="11" font-weight="800" fill="${gc.fg}">${escapeXml(t(lang, 'FAT GRADE', '体脂等级'))}</text>
+  <text x="${W - pad - 100}" y="${pad + 232}" text-anchor="middle" font-family="${fontSans}" font-size="44" font-weight="900" fill="${gc.bg}">${report.grade}</text>
+  <text x="${W - pad - 100}" y="${pad + 250}" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" fill="${gc.fg}">${escapeXml(gradeLabel(report.grade, lang))}</text>
 
-  <!-- Fat Grade Stamp -->
-  <rect x="${W - pad - 156}" y="${pad + 158}" width="132" height="92" rx="12" fill="${gc.bg}"/>
-  <text x="${W - pad - 90}" y="${pad + 184}" text-anchor="middle" font-family="${fontMono}" font-size="13" font-weight="700" fill="${gc.fg}" opacity="0.9">${escapeXml(t(lang, 'FAT GRADE', '肥胖等级'))}</text>
-  <text x="${W - pad - 90}" y="${pad + 228}" text-anchor="middle" font-family="${fontSans}" font-size="48" font-weight="900" fill="${gc.fg}">${report.grade}</text>
-  <text x="${W - pad - 90}" y="${pad + 244}" text-anchor="middle" font-family="${fontSans}" font-size="11" font-weight="700" fill="${gc.fg}">${escapeXml(gradeLabel(report.grade, lang))}</text>
+  <!-- Roast Persona Dark Apple Pill -->
+  <rect x="${pad + 30}" y="${pad + 302}" width="${innerW - 60}" height="68" rx="20" fill="#1d1d1f"/>
+  <rect x="${pad + 46}" y="${pad + 317}" width="78" height="24" rx="12" fill="${gc.bg}"/>
+  <text x="${pad + 85}" y="${pad + 333}" text-anchor="middle" font-family="${fontMono}" font-size="11" font-weight="800" fill="#ffffff">${escapeXml(report.persona.badge)}</text>
+  <text x="${pad + 136}" y="${pad + 335}" font-family="${fontSans}" font-size="17" font-weight="700" fill="#ffffff">${escapeXml(personaTitle)}</text>
+  <text x="${pad + 46}" y="${pad + 357}" font-family="${fontSans}" font-size="13.5" fill="#a1a1a6">${escapeXml(personaRoast)}</text>
 
-  <!-- Roast Persona Strip -->
-  <rect x="${pad + 20}" y="${pad + 264}" width="${innerW - 40}" height="68" rx="10" fill="#111827"/>
-  <rect x="${pad + 34}" y="${pad + 278}" width="84" height="24" rx="5" fill="${gc.accent}"/>
-  <text x="${pad + 76}" y="${pad + 295}" text-anchor="middle" font-family="${fontMono}" font-size="12" font-weight="800" fill="#ffffff">${escapeXml(report.persona.badge)}</text>
-  <text x="${pad + 130}" y="${pad + 296}" font-family="${fontSans}" font-size="18" font-weight="800" fill="#ffffff">${escapeXml(personaTitle)}</text>
-  <text x="${pad + 34}" y="${pad + 320}" font-family="${fontSans}" font-size="14" fill="#cbd5e1">${escapeXml(personaRoast)}</text>
+  <!-- Section Title -->
+  <text x="${pad + 34}" y="${pad + 404}" font-family="${fontSans}" font-size="13.5" font-weight="800" fill="#007aff" letter-spacing="0.4">${escapeXml(t(lang, 'WASTE INGREDIENT BREAKDOWN', '主要「长胖成分」法医明细'))}</text>
+  <text x="${W - pad - 110}" y="${pad + 404}" text-anchor="end" font-family="${fontMono}" font-size="12" font-weight="700" fill="#86868b">${escapeXml(t(lang, 'WASTED', '浪费'))}</text>
+  <text x="${W - pad - 42}" y="${pad + 404}" text-anchor="end" font-family="${fontMono}" font-size="12" font-weight="700" fill="#86868b">${escapeXml(t(lang, 'SHARE', '占比'))}</text>
 
-  <!-- Medium FDA Bar + Table Header -->
-  <rect x="${pad + 20}" y="${pad + 348}" width="${innerW - 40}" height="6" fill="#0f172a"/>
-  <text x="${pad + 22}" y="${pad + 378}" font-family="${fontSans}" font-size="14" font-weight="900" fill="#111827">${escapeXml(t(lang, 'WASTE INGREDIENT BREAKDOWN', '主要“长胖成分”法医明细'))}</text>
-  <text x="${W - pad - 115}" y="${pad + 378}" text-anchor="end" font-family="${fontMono}" font-size="13" font-weight="800" fill="#111827">${escapeXml(t(lang, 'WASTED', '浪费'))}</text>
-  <text x="${W - pad - 18}" y="${pad + 378}" text-anchor="end" font-family="${fontMono}" font-size="13" font-weight="800" fill="#111827">${escapeXml(t(lang, '% FAT', '占比'))}</text>
-  <line x1="${pad + 20}" y1="${pad + 390}" x2="${W - pad - 20}" y2="${pad + 390}" stroke="#0f172a" stroke-width="2.5"/>
-
-  <!-- Breakdown Rows -->
+  <!-- iOS Inset Grouped Table Surface -->
+  <rect x="${pad + 30}" y="${pad + 416}" width="${innerW - 60}" height="304" rx="22" fill="#f5f5f7"/>
   ${rowsSvg}
 
-  <!-- Thick Separator -->
-  <rect x="${pad + 20}" y="794" width="${innerW - 40}" height="8" fill="#0f172a"/>
-
   <!-- Callout 1: Most Expensive Single Prompt -->
-  <rect x="${pad + 20}" y="818" width="${innerW - 40}" height="74" rx="10" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
-  <text x="${pad + 36}" y="843" font-family="${fontMono}" font-size="12" font-weight="800" fill="#b91c1c">${escapeXml(t(lang, 'MOST EXPENSIVE SINGLE MESSAGE', '本期最贵一句废话'))}  ${promptMeta}</text>
-  <text x="${pad + 36}" y="874" font-family="${fontSans}" font-size="20" font-weight="800" fill="#7f1d1d">${promptQuote}</text>
+  <rect x="${pad + 30}" y="784" width="${innerW - 60}" height="82" rx="22" fill="#fff2f2" stroke="#ffd6d6" stroke-width="1.2"/>
+  <text x="${pad + 50}" y="812" font-family="${fontMono}" font-size="11.5" font-weight="800" fill="#ff3b30">${escapeXml(t(lang, 'MOST EXPENSIVE SINGLE MESSAGE', '本期最贵一句废话'))}  ·  ${promptMeta}</text>
+  <text x="${pad + 50}" y="848" font-family="${fontSans}" font-size="22" font-weight="800" fill="#1d1d1f">${promptQuote}</text>
+  <rect x="${W - pad - 150}" y="810" width="102" height="36" rx="18" fill="#ff3b30"/>
+  <text x="${W - pad - 99}" y="833" text-anchor="middle" font-family="${fontMono}" font-size="16" font-weight="900" fill="#ffffff">${promptPrice}</text>
 
-  <!-- Callout 2: Static / Zombie / Cursor / Cache summary -->
-  <rect x="${pad + 20}" y="906" width="${innerW - 40}" height="68" rx="10" fill="#f3f4f6" stroke="#d1d5db" stroke-width="1.5"/>
-  <text x="${pad + 36}" y="932" font-family="${fontSans}" font-size="15" font-weight="700" fill="#1f2937">${zombieLine}</text>
-  <text x="${pad + 36}" y="958" font-family="${fontMono}" font-size="13" font-weight="600" fill="#4b5563">${extraLine}</text>
+  <!-- Callout 2: Static / Zombie / Cursor summary -->
+  <rect x="${pad + 30}" y="880" width="${innerW - 60}" height="74" rx="22" fill="#f5f5f7"/>
+  <text x="${pad + 50}" y="910" font-family="${fontSans}" font-size="15" font-weight="700" fill="#1d1d1f">${zombieLine}</text>
+  <text x="${pad + 50}" y="936" font-family="${fontMono}" font-size="12.5" font-weight="600" fill="#6e6e73">${extraLine}</text>
 
-  <!-- Callout 3: Diet Savings Strip -->
-  <rect x="${pad + 20}" y="988" width="${innerW - 40}" height="46" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.5"/>
-  <text x="${W / 2}" y="1017" text-anchor="middle" font-family="${fontMono}" font-size="15" font-weight="800" fill="#065f46">${dietBeforeAfter}</text>
+  <!-- Callout 3: Diet Projection Green iOS Pill -->
+  <rect x="${pad + 30}" y="968" width="${innerW - 60}" height="52" rx="18" fill="#eefbf1" stroke="#c3f0ce" stroke-width="1.2"/>
+  <text x="${W / 2}" y="1000" text-anchor="middle" font-family="${fontMono}" font-size="14.5" font-weight="800" fill="#1e9e49">${dietBeforeAfter}</text>
 
   <!-- Footer -->
-  <text x="${pad + 24}" y="${H - pad - 20}" font-family="${fontMono}" font-size="15" font-weight="800" fill="#0f172a">$ npx tokenfat --card</text>
-  <text x="${W - pad - 24}" y="${H - pad - 20}" text-anchor="end" font-family="${fontSans}" font-size="13" font-weight="600" fill="#6b7280">${escapeXml(t(lang, '100% Local · Zero Telemetry · Claude · Gemini · Codex · OpenCode · Cursor', '100% 纯本地 · 零遥测 · Claude · Gemini · Codex · OpenCode · Cursor'))}</text>
+  <text x="${pad + 34}" y="${H - pad - 28}" font-family="${fontMono}" font-size="14.5" font-weight="800" fill="#1d1d1f">$ npx tokenfat --card</text>
+  <text x="${W - pad - 34}" y="${H - pad - 28}" text-anchor="end" font-family="${fontSans}" font-size="12.5" font-weight="600" fill="#86868b">${escapeXml(t(lang, '100% Local · Zero Telemetry · Claude · Antigravity · Codex · Gemini · Cursor', '100% 纯本地 · 零遥测 · Claude · Antigravity · Codex · Gemini · Cursor'))}</text>
 </svg>`;
 }
 
@@ -242,7 +262,7 @@ export async function exportNutritionCard(
   try {
     const { Resvg } = await import('@resvg/resvg-js');
     const resvg = new Resvg(svg, {
-      fitTo: { mode: 'width', value: 1720 },
+      fitTo: { mode: 'width', value: 1760 },
       font: {
         loadSystemFonts: true,
         defaultFontFamily: lang === 'zh' ? 'PingFang SC' : 'Helvetica Neue',
@@ -253,7 +273,6 @@ export async function exportNutritionCard(
     fs.writeFileSync(outputPath, pngBuffer);
     return { path: outputPath, format: 'png' };
   } catch {
-    // Graceful fallback to SVG if native resvg unavailable on an exotic platform
     const fallbackPath = outputPath.replace(/\.png$/i, '.svg');
     fs.writeFileSync(fallbackPath, svg, 'utf8');
     return { path: fallbackPath, format: 'svg' };
