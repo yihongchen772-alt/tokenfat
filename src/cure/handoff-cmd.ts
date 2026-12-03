@@ -35,20 +35,27 @@ After writing \`.tokenfat-handoff.md\`, tell the user to start a fresh chat and 
 """
 `;
 
-export function installHandoffCommands(homeDir: string): string[] {
+export function installHandoffCommands(
+  homeDir: string,
+  targets?: { claude?: boolean; gemini?: boolean }
+): string[] {
   const installed: string[] = [];
+  const wantClaude = targets ? Boolean(targets.claude) : true;
+  const wantGemini = targets ? Boolean(targets.gemini) : true;
 
-  // Claude Code: ~/.claude/commands/handoff.md
-  const claudeCmdPath = path.join(homeDir, '.claude', 'commands', 'handoff.md');
-  fs.mkdirSync(path.dirname(claudeCmdPath), { recursive: true });
-  fs.writeFileSync(claudeCmdPath, CLAUDE_HANDOFF_MD, 'utf8');
-  installed.push(claudeCmdPath);
+  if (wantClaude) {
+    const claudeCmdPath = path.join(homeDir, '.claude', 'commands', 'handoff.md');
+    fs.mkdirSync(path.dirname(claudeCmdPath), { recursive: true });
+    fs.writeFileSync(claudeCmdPath, CLAUDE_HANDOFF_MD, 'utf8');
+    installed.push(claudeCmdPath);
+  }
 
-  // Gemini CLI: ~/.gemini/commands/handoff.toml
-  const geminiCmdPath = path.join(homeDir, '.gemini', 'commands', 'handoff.toml');
-  fs.mkdirSync(path.dirname(geminiCmdPath), { recursive: true });
-  fs.writeFileSync(geminiCmdPath, GEMINI_HANDOFF_TOML, 'utf8');
-  installed.push(geminiCmdPath);
+  if (wantGemini) {
+    const geminiCmdPath = path.join(homeDir, '.gemini', 'commands', 'handoff.toml');
+    fs.mkdirSync(path.dirname(geminiCmdPath), { recursive: true });
+    fs.writeFileSync(geminiCmdPath, GEMINI_HANDOFF_TOML, 'utf8');
+    installed.push(geminiCmdPath);
+  }
 
   return installed;
 }
@@ -64,6 +71,13 @@ export function uninstallHandoffCommands(homeDir: string): string[] {
       if (text.includes('installed by tokenfat')) {
         fs.unlinkSync(p);
         removed.push(p);
+        // Remove empty `commands/` directory if we left it empty
+        try {
+          const dir = path.dirname(p);
+          if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+        } catch {
+          // ignore
+        }
       }
     }
   }

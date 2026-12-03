@@ -16,7 +16,9 @@ export interface ToolCallRecord {
   id: string;
   name: string;
   mcpServer?: string;
+  skillName?: string;
   filePath?: string;
+  lineRange?: string;
   command?: string;
   resultChars: number;
   resultTokens: number;
@@ -30,6 +32,7 @@ export interface NormalizedTurn {
   model: string;
   userPrompt?: string;
   userPromptChars: number;
+  invokedSkills?: string[];
   usage: TokenUsage;
   costUsd: number;
   isEstimatedCost: boolean; // e.g., Gemini OAuth free tier or Cursor Lite
@@ -158,6 +161,20 @@ export interface ElephantSessionFinding {
   wastedCostUsd: number;
 }
 
+export interface FatSessionSummary {
+  agent: AgentId;
+  sessionId: string;
+  projectName: string;
+  model: string;
+  startedAt: number;
+  turns: number;
+  peakContextTokens: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  wastedCostUsd: number;
+  contextCurve: number[]; // sampled context tokens per turn for sparkline/drill-down
+}
+
 export interface ZombieAssetFinding {
   kind: 'mcp' | 'skill';
   agent: AgentId;
@@ -252,8 +269,10 @@ export interface AuditReport {
   topRepeatedReads: RepeatedReadIncident[];
   topThrashing: ThrashingIncident[];
   elephantSessions: ElephantSessionFinding[];
+  topFattestSessions: FatSessionSummary[];
   zombieAssets: ZombieAssetFinding[];
   staticAudit: StaticAuditSnapshot;
+  warnings?: string[];
   prescription: DietPrescription;
   dietProgress?: {
     previousFatPct: number;

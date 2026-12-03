@@ -1,7 +1,7 @@
 {
   "name": "tokenfat",
-  "version": "0.4.1",
-  "description": "Diagnose AND cure AI coding context bloat. Zero-config local waste forensics, Token Nutrition Facts card, real-time Elephant Session Guard hook & painless /handoff for Claude Code, Gemini CLI, Codex, OpenCode & Cursor.",
+  "version": "0.5.0",
+  "description": "Diagnose AND cure AI coding context bloat. Zero-config local waste forensics, Token Nutrition Facts card, real-time Elephant Session Guard hook & painless /handoff for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
     "gemini-cli",
@@ -56,7 +56,7 @@
     "demo": "node dist/cli.js --demo",
     "demo:zh": "node dist/cli.js --demo --lang zh"
   },
-  "dependencies": {
+  "optionalDependencies": {
     "@resvg/resvg-js": "^2.6.2"
   },
   "devDependencies": {

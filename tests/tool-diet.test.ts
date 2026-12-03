@@ -14,10 +14,15 @@ describe('Live PreToolUse Auto-Diet (Shell Trimmer + Huge-File Shield + Savings 
   it('matches known verbose commands while strictly skipping piped, redirected, compact, or non-whitelisted commands', () => {
     expect(shouldAutoDietCommand('npm test')).toBe(true);
     expect(shouldAutoDietCommand('cd /tmp/app && pytest -v')).toBe(true);
-    expect(shouldAutoDietCommand('git diff HEAD~5')).toBe(true);
+    expect(shouldAutoDietCommand('git log')).toBe(true);
     expect(shouldAutoDietCommand('find src -type f')).toBe(true);
 
-    // Must NEVER touch already-piped, compact, or dangerous/unrelated commands
+    // Must NEVER touch diffs, installs, follow/watch streams, piped, compact, or unrelated commands
+    expect(shouldAutoDietCommand('git diff HEAD~5')).toBe(false);
+    expect(shouldAutoDietCommand('npm install')).toBe(false);
+    expect(shouldAutoDietCommand('docker logs -f my-app')).toBe(false);
+    expect(shouldAutoDietCommand('kubectl logs --follow pod/api')).toBe(false);
+    expect(shouldAutoDietCommand('vitest --watch')).toBe(false);
     expect(shouldAutoDietCommand('npm test | tail -n 50')).toBe(false);
     expect(shouldAutoDietCommand('git diff --stat')).toBe(false);
     expect(shouldAutoDietCommand('npm test > out.log')).toBe(false);

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AgentId, NormalizedSession, ScanOptions, StaticAuditSnapshot } from '../types.js';
 import { scanClaudeSessions, scanClaudeStatic } from './claude-code.js';
 import { scanAntigravitySessions, scanAntigravityStatic } from './antigravity.js';
@@ -5,16 +7,20 @@ import { scanGeminiSessions, scanGeminiStatic } from './gemini-cli.js';
 import { scanCodexSessions, scanCodexStatic } from './codex.js';
 import { scanOpenCodeSessions, scanOpenCodeStatic } from './opencode.js';
 import { scanCursorLite } from './cursor-lite.js';
+import { getCursorStateDbCandidates, getOpenCodeDbCandidates } from '../utils/paths.js';
+import { getSqliteEngineStatus } from '../utils/sqlite.js';
 
 export interface ScanBundle {
   sessions: NormalizedSession[];
   staticAudit: StaticAuditSnapshot;
   scannedAgents: AgentId[];
+  warnings: string[];
 }
 
 export async function scanAllAgents(options: ScanOptions): Promise<ScanBundle> {
   const cutoffMs = Date.now() - options.days * 24 * 60 * 60 * 1000;
   const sessions: NormalizedSession[] = [];
+  const warnings: string[] = [];
   const staticAudit: StaticAuditSnapshot = {
     items: [],
     configuredMcpServers: [],
@@ -72,11 +78,34 @@ export async function scanAllAgents(options: ScanOptions): Promise<ScanBundle> {
     staticAudit.cursorDisk = cur.diskHealth;
   }
 
+  // Warn clearly if a local SQLite DB exists (OpenCode/Codex/Cursor) on Node <22.5 without sqlite3 CLI
+  const codexDir = path.join(options.homeDir, '.codex');
+  const hasCodexSqlite =
+    wanted.has('codex') &&
+    fs.existsSync(codexDir) &&
+    (() => {
+      try {
+        return fs.readdirSync(codexDir).some((f) => /^state_\d+\.sqlite$/i.test(f));
+      } catch {
+        return false;
+      }
+    })();
+  const hasSqliteDb =
+    (wanted.has('opencode') && getOpenCodeDbCandidates(options.homeDir).some((p) => fs.existsSync(p))) ||
+    (wanted.has('cursor') && getCursorStateDbCandidates(options.homeDir).some((p) => fs.existsSync(p))) ||
+    hasCodexSqlite;
+  if (hasSqliteDb && (await getSqliteEngineStatus()) === 'unavailable') {
+    warnings.push(
+      'Local SQLite database detected (OpenCode/Codex/Cursor), but neither Node >=22.5 (node:sqlite) nor `sqlite3` CLI is available; SQLite history was skipped.'
+    );
+  }
+
   staticAudit.totalStaticTokens = staticAudit.items.reduce((sum, item) => sum + item.estimatedTokens, 0);
 
   return {
     sessions,
     staticAudit,
     scannedAgents: [...wanted],
+    warnings,
   };
 }

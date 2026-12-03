@@ -16,9 +16,21 @@ export interface ModelPricing {
 }
 
 const PRICING_TABLE: Array<{ match: RegExp; pricing: ModelPricing }> = [
-  // Anthropic Claude Opus 4.5 / 4.6 / 5.x (modern $5/$25 tier or legacy $15/$75)
+  // Anthropic Claude Opus 4.5 / 4.6 / 4.7 / 5.x (modern $5/$25 tier — match hyphen OR dot BEFORE legacy Opus 4.0/4.1!)
   {
-    match: /claude-opus-4-1|claude-opus-4(?!-[56])|claude-3-opus/i,
+    match: /claude-opus-(?:4[-.](?:[5-9]|\d{2})|[5-9])/i,
+    pricing: {
+      inputPerM: 5.0,
+      outputPerM: 25.0,
+      cacheReadPerM: 0.5,
+      cacheWrite5mPerM: 6.25,
+      cacheWrite1hPerM: 10.0,
+      contextWindow: 1_000_000,
+    },
+  },
+  // Legacy Anthropic Claude Opus 3 / 4.0 / 4.1 ($15/$75 tier)
+  {
+    match: /claude-opus-4(?:[-.][01])?(?!\d)|claude-3-opus/i,
     pricing: {
       inputPerM: 15.0,
       outputPerM: 75.0,
@@ -75,13 +87,13 @@ const PRICING_TABLE: Array<{ match: RegExp; pricing: ModelPricing }> = [
     },
   },
 
-  // Google Gemini 4 / 3 / 2.5 Pro
+  // Google Gemini 4 / 3 / 2.5 Pro (90% implicit cache discount on 2.5+)
   {
     match: /gemini-4|gemini-3.*pro|gemini-2\.5-pro|gemini-pro/i,
     pricing: {
       inputPerM: 1.25,
       outputPerM: 10.0,
-      cacheReadPerM: 0.3125,
+      cacheReadPerM: 0.125,
       cacheWrite5mPerM: 1.25,
       cacheWrite1hPerM: 1.25,
       contextWindow: 1_000_000,
@@ -93,7 +105,7 @@ const PRICING_TABLE: Array<{ match: RegExp; pricing: ModelPricing }> = [
     pricing: {
       inputPerM: 0.1,
       outputPerM: 0.4,
-      cacheReadPerM: 0.025,
+      cacheReadPerM: 0.01,
       cacheWrite5mPerM: 0.1,
       cacheWrite1hPerM: 0.1,
       contextWindow: 1_000_000,
@@ -105,7 +117,7 @@ const PRICING_TABLE: Array<{ match: RegExp; pricing: ModelPricing }> = [
     pricing: {
       inputPerM: 0.3,
       outputPerM: 2.5,
-      cacheReadPerM: 0.075,
+      cacheReadPerM: 0.03,
       cacheWrite5mPerM: 0.3,
       cacheWrite1hPerM: 0.3,
       contextWindow: 1_000_000,
@@ -117,44 +129,57 @@ const PRICING_TABLE: Array<{ match: RegExp; pricing: ModelPricing }> = [
     pricing: {
       inputPerM: 1.25,
       outputPerM: 10.0,
-      cacheReadPerM: 0.3125,
+      cacheReadPerM: 0.125,
       cacheWrite5mPerM: 1.25,
       cacheWrite1hPerM: 1.25,
       contextWindow: 1_000_000,
     },
   },
 
-  // OpenAI GPT-6 / GPT-5 / Codex / o3 / o4-mini
+  // OpenAI GPT-5/6 mini / o4-mini / o3-mini
   {
     match: /gpt-[56].*mini|o4-mini|o3-mini/i,
     pricing: {
-      inputPerM: 0.4,
-      outputPerM: 1.6,
-      cacheReadPerM: 0.1,
-      cacheWrite5mPerM: 0.4,
-      cacheWrite1hPerM: 0.4,
+      inputPerM: 0.25,
+      outputPerM: 2.0,
+      cacheReadPerM: 0.025,
+      cacheWrite5mPerM: 0.25,
+      cacheWrite1hPerM: 0.25,
       contextWindow: 200_000,
     },
   },
+  // OpenAI o3
   {
-    match: /gpt-6|gpt-5|codex|o3(?!-mini)/i,
+    match: /\bo3(?!-mini)\b/i,
     pricing: {
       inputPerM: 2.0,
       outputPerM: 8.0,
       cacheReadPerM: 0.5,
       cacheWrite5mPerM: 2.0,
       cacheWrite1hPerM: 2.0,
+      contextWindow: 200_000,
+    },
+  },
+  // OpenAI GPT-5 / GPT-6 / Codex (90% cache read discount)
+  {
+    match: /gpt-6|gpt-5|codex/i,
+    pricing: {
+      inputPerM: 1.25,
+      outputPerM: 10.0,
+      cacheReadPerM: 0.125,
+      cacheWrite5mPerM: 1.25,
+      cacheWrite1hPerM: 1.25,
       contextWindow: 272_000,
     },
   },
   {
     match: /gpt-4\.1|gpt-4o/i,
     pricing: {
-      inputPerM: 2.5,
-      outputPerM: 10.0,
-      cacheReadPerM: 1.25,
-      cacheWrite5mPerM: 2.5,
-      cacheWrite1hPerM: 2.5,
+      inputPerM: 2.0,
+      outputPerM: 8.0,
+      cacheReadPerM: 0.5,
+      cacheWrite5mPerM: 2.0,
+      cacheWrite1hPerM: 2.0,
       contextWindow: 128_000,
     },
   },

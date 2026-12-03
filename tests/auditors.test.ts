@@ -20,11 +20,15 @@ describe('Forensic Audit Engines', () => {
       12
     );
 
-    expect(report.totalSessions).toBe(7);
+    expect(report.totalSessions).toBe(8);
     expect(report.totalCostUsd).toBeGreaterThan(5);
     expect(report.totalWastedCostUsd).toBeGreaterThan(2);
     expect(report.fatPct).toBeGreaterThan(20);
     expect(report.fatPct).toBeLessThanOrEqual(88);
+    expect(report.topFattestSessions.length).toBeGreaterThan(0);
+    expect(report.prescription.estimatedMonthlySavingsUsd).toBeLessThanOrEqual(
+      report.totalWastedCostUsd * (30 / report.windowDays) + 0.01
+    );
 
     // Must include Gemini CLI summary
     expect(report.agentSummaries.some((a) => a.agent === 'gemini')).toBe(true);

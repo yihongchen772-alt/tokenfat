@@ -37,7 +37,7 @@ export function injectHygieneIntoFile(filePath: string): 'created' | 'updated' |
   return 'updated';
 }
 
-export function removeHygieneFromFile(filePath: string): boolean {
+export function removeHygieneFromFile(filePath: string, deleteIfEmpty = false): boolean {
   if (!fs.existsSync(filePath)) return false;
   const current = fs.readFileSync(filePath, 'utf8');
   const startIdx = current.indexOf(START_MARKER);
@@ -47,33 +47,43 @@ export function removeHygieneFromFile(filePath: string): boolean {
   const before = current.slice(0, startIdx).replace(/\n+$/, '');
   const after = current.slice(endIdx + END_MARKER.length).replace(/^\n+/, '');
   const next = [before, after].filter(Boolean).join('\n\n');
+  if (!next && deleteIfEmpty) {
+    fs.unlinkSync(filePath);
+    return true;
+  }
   fs.writeFileSync(filePath, next ? next + '\n' : '', 'utf8');
   return true;
 }
 
-export function installGlobalHygieneRules(homeDir: string): string[] {
+export function installGlobalHygieneRules(
+  homeDir: string,
+  targets?: { claude?: boolean; gemini?: boolean }
+): { modified: string[]; created: string[] } {
   const modified: string[] = [];
-  const targets = [
-    path.join(homeDir, '.claude', 'CLAUDE.md'),
-    path.join(homeDir, '.gemini', 'GEMINI.md'),
-  ];
-  for (const target of targets) {
-    // Only touch agent home dir if parent agent dir exists or it's ~/.claude
-    if (fs.existsSync(path.dirname(target)) || target.includes(`${path.sep}.claude${path.sep}`)) {
-      const status = injectHygieneIntoFile(target);
-      if (status !== 'unchanged') modified.push(target);
-    }
+  const created: string[] = [];
+  const wantClaude = targets ? Boolean(targets.claude) : fs.existsSync(path.join(homeDir, '.claude'));
+  const wantGemini = targets ? Boolean(targets.gemini) : fs.existsSync(path.join(homeDir, '.gemini'));
+
+  const list: string[] = [];
+  if (wantClaude) list.push(path.join(homeDir, '.claude', 'CLAUDE.md'));
+  if (wantGemini) list.push(path.join(homeDir, '.gemini', 'GEMINI.md'));
+
+  for (const target of list) {
+    const status = injectHygieneIntoFile(target);
+    if (status !== 'unchanged') modified.push(target);
+    if (status === 'created') created.push(target);
   }
-  return modified;
+  return { modified, created };
 }
 
-export function uninstallGlobalHygieneRules(homeDir: string): string[] {
+export function uninstallGlobalHygieneRules(homeDir: string, createdSet?: Set<string>): string[] {
   const removed: string[] = [];
   for (const target of [
     path.join(homeDir, '.claude', 'CLAUDE.md'),
     path.join(homeDir, '.gemini', 'GEMINI.md'),
   ]) {
-    if (removeHygieneFromFile(target)) removed.push(target);
+    const deleteIfEmpty = createdSet ? createdSet.has(target) : true;
+    if (removeHygieneFromFile(target, deleteIfEmpty)) removed.push(target);
   }
   return removed;
 }

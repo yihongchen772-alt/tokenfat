@@ -1,4 +1,5 @@
 import type { AuditReport, Lang } from '../types.js';
+import { VERSION } from '../version.js';
 import { gradeLabel, t } from '../i18n.js';
 import {
   bar,
@@ -33,7 +34,7 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
   // Header
   out.push('');
   out.push(
-    `${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim('v0.4.1')}  ${c.dim('•')}  ${t(
+    `${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim(`v${VERSION}`)}  ${c.dim('•')}  ${t(
       lang,
       'AI Coding Context Fat Autopsy',
       'AI 编程上下文「含脂率」法医体检仪'
@@ -49,6 +50,13 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
     )
   );
   out.push(line);
+
+  if (report.warnings && report.warnings.length > 0) {
+    for (const w of report.warnings) {
+      out.push(`  ${c.yellow('⚠')} ${c.yellow(w)}`);
+    }
+    out.push(line);
+  }
 
   if (report.totalSessions === 0 && !report.staticAudit.cursorDisk) {
     out.push('');
@@ -67,8 +75,8 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
       c.dim(
         t(
           lang,
-          'Checked: Claude Code (~/.claude), Gemini CLI (~/.gemini/tmp), Codex (~/.codex), OpenCode, Cursor.',
-          '已检查路径：Claude Code (~/.claude)、Gemini CLI (~/.gemini/tmp)、Codex (~/.codex)、OpenCode、Cursor。'
+          'Checked: Claude Code (~/.claude), Antigravity (~/.gemini/antigravity), Gemini CLI (~/.gemini/tmp), Codex (~/.codex), OpenCode, Cursor.',
+          '已检查路径：Claude Code (~/.claude)、Antigravity (~/.gemini/antigravity)、Gemini CLI (~/.gemini/tmp)、Codex (~/.codex)、OpenCode、Cursor。'
         )
       )
     );
@@ -76,7 +84,7 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
       t(
         lang,
         `Tip: Run ${c.cyan('npx tokenfat --demo')} to preview a full multi-agent autopsy report!`,
-        `提示：运行 ${c.cyan('npx tokenfat --demo --lang zh')} 可 1 秒体验完整五合一法医体检演示！`
+        `提示：运行 ${c.cyan('npx tokenfat --demo --zh')} 可 1 秒体验完整多端法医体检演示！`
       )
     );
     out.push('');
@@ -226,7 +234,35 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
     out.push('');
   }
 
-  // 5. Zombie MCPs / Skills & Security Alerts
+  // 4b. Top Fattest Sessions
+  if (report.topFattestSessions.length > 0) {
+    out.push(
+      c.bold(
+        t(
+          lang,
+          '5. TOP FATTEST SESSIONS (peak context × turns × waste)',
+          '5. 最胖会话排行榜 Top 5（峰值上下文 × 轮次 × 浪费）'
+        )
+      )
+    );
+    for (const s of report.topFattestSessions.slice(0, 5)) {
+      const peakStr =
+        s.peakContextTokens >= 180_000
+          ? c.brightRed(formatTokens(s.peakContextTokens))
+          : s.peakContextTokens >= 120_000
+            ? c.yellow(formatTokens(s.peakContextTokens))
+            : c.cyan(formatTokens(s.peakContextTokens));
+      out.push(
+        `  ${c.red(formatUsd(s.wastedCostUsd).padStart(7))}${c.dim('/' + formatUsd(s.totalCostUsd))}  ` +
+          `${c.bold(padDisplayEnd(`${s.agent} · ${truncate(s.projectName, 16)}`, 26))} ` +
+          `peak ${peakStr}  ` +
+          c.dim(`${s.turns} turns · ${formatDateShort(s.startedAt)} · ${s.sessionId.slice(0, 10)}`)
+      );
+    }
+    out.push('');
+  }
+
+  // 6. Zombie MCPs / Skills & Security Alerts
   const zombieMcps = report.zombieAssets.filter((z) => z.kind === 'mcp');
   const zombieSkills = report.zombieAssets.filter((z) => z.kind === 'skill');
   if (zombieMcps.length > 0 || zombieSkills.length > 0 || report.staticAudit.secretLeaks.length > 0) {
@@ -234,8 +270,8 @@ export function renderTerminalReport(report: AuditReport, lang: Lang): string {
       c.bold(
         t(
           lang,
-          '5. ZOMBIE CONFIGS & SECURITY CHECK (STATIC × LOG CROSS-AUDIT)',
-          '5. 僵尸配置捉鬼 & 安全红灯（静态配置 × 历史日志交叉审计）'
+          '6. ZOMBIE CONFIGS & SECURITY CHECK (STATIC × LOG CROSS-AUDIT)',
+          '6. 僵尸配置捉鬼 & 安全红灯（静态配置 × 历史日志交叉审计）'
         )
       )
     );

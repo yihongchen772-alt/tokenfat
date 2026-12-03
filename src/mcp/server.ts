@@ -1,15 +1,17 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import type { AgentId, Lang, ScanOptions } from '../types.js';
+import { VERSION } from '../version.js';
 import { getHomeDir } from '../utils/paths.js';
 import { scanAllAgents } from '../parsers/index.js';
 import { runForensicAudit } from '../auditors/index.js';
+import { readLiveActiveSavings } from '../history.js';
 import { exportNutritionCard } from '../renderers/card-svg.js';
 import { formatBytes, formatPct, formatTokens, formatUsd } from '../utils/format.js';
 import { gradeLabel, t } from '../i18n.js';
 
 const ALL_AGENTS: AgentId[] = ['claude', 'antigravity', 'gemini', 'codex', 'opencode', 'cursor'];
-const SERVER_VERSION = '0.4.1';
+const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -22,7 +24,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'tokenfat_audit',
     description:
-      'Run a 100% local, zero-network forensic token waste audit across Claude Code, Antigravity, Codex, Gemini CLI, OpenCode, and Cursor. Returns exact waste breakdown, Context Fat %, most expensive prompt, and zombie configs.',
+      'Run a 100% local, zero-network forensic token waste audit across Claude Code, Antigravity, Codex, Gemini CLI, OpenCode, and Cursor. Returns exact waste breakdown, Context Fat %, most expensive prompt, top fattest sessions, and zombie configs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -37,7 +39,7 @@ const TOOL_DEFINITIONS = [
         lang: {
           type: 'string',
           enum: ['en', 'zh'],
-          description: 'Report language: en or zh (default: zh)',
+          description: 'Report language: en or zh (default: en)',
         },
         redact: {
           type: 'boolean',
@@ -54,7 +56,7 @@ const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         days: { type: 'number', description: 'Lookback window in days (default: 30)' },
-        lang: { type: 'string', enum: ['en', 'zh'], description: 'Language (default: zh)' },
+        lang: { type: 'string', enum: ['en', 'zh'], description: 'Language: en or zh (default: en)' },
       },
     },
   },
@@ -67,7 +69,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         outputPath: { type: 'string', description: 'Output path ending in .png or .svg (default: ~/tokenfat-card.png)' },
         days: { type: 'number', description: 'Lookback window in days (default: 30)' },
-        lang: { type: 'string', enum: ['en', 'zh'], description: 'Language (default: zh)' },
+        lang: { type: 'string', enum: ['en', 'zh'], description: 'Language: en or zh (default: en)' },
         redact: { type: 'boolean', description: 'Mask prompt text (default: true)' },
       },
     },
@@ -79,7 +81,7 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
-        lang: { type: 'string', enum: ['en', 'zh'] },
+        lang: { type: 'string', enum: ['en', 'zh'], description: 'Language: en or zh (default: en)' },
       },
     },
   },
@@ -94,6 +96,21 @@ function parseAgentList(raw?: unknown): AgentId[] {
     .map((s) => s.trim().toLowerCase())
     .filter((s): s is AgentId => (ALL_AGENTS as string[]).includes(s));
   return list.length > 0 ? list : [...ALL_AGENTS];
+}
+
+function resolveWritableOutputPath(rawOut: string, homeDir: string): string {
+  if (rawOut.startsWith('~')) {
+    return path.join(homeDir, rawOut.slice(1));
+  }
+  if (path.isAbsolute(rawOut)) {
+    return rawOut;
+  }
+  const cwd = process.cwd();
+  // Desktop apps like Claude Desktop often spawn MCP servers with cwd='/' (non-writable!)
+  if (cwd === '/' || cwd === path.parse(cwd).root) {
+    return path.join(homeDir, rawOut);
+  }
+  return path.resolve(cwd, rawOut);
 }
 
 function formatAuditMarkdown(report: ReturnType<typeof runForensicAudit>, lang: Lang): string {
@@ -111,6 +128,11 @@ function formatAuditMarkdown(report: ReturnType<typeof runForensicAudit>, lang: 
   lines.push(
     `- **${t(lang, 'Persona', '诊断称号')}**: **${lang === 'zh' ? report.persona.titleZh : report.persona.titleEn}** — ${lang === 'zh' ? report.persona.roastZh : report.persona.roastEn}`
   );
+  if (report.liveSavings && report.liveSavings.eventsCount > 0) {
+    lines.push(
+      `- **${t(lang, 'Active Cure Saved', '自动守卫已省')}**: **${formatTokens(report.liveSavings.compoundedTokensSaved)} tok** (~${formatUsd(report.liveSavings.estimatedUsdSaved)}, ${report.liveSavings.eventsCount}x)`
+    );
+  }
   lines.push('');
 
   if (report.categories.length > 0) {
@@ -134,6 +156,16 @@ function formatAuditMarkdown(report: ReturnType<typeof runForensicAudit>, lang: 
           `- **${a.label}**: ${formatUsd(a.totalCostUsd)} (${t(lang, 'waste', '浪费')} ${formatUsd(a.wastedCostUsd)}, ${a.sessions} sess, ${a.turns} turns, cache ${formatPct(a.cacheHitRatePct)})${a.isEstimatedCost ? ' *(Est. API)*' : ''}`
         );
       }
+    }
+    lines.push('');
+  }
+
+  if (report.topFattestSessions.length > 0) {
+    lines.push(`### ${t(lang, 'Top Fattest Sessions', '最胖会话 Top 3')}`);
+    for (const s of report.topFattestSessions.slice(0, 3)) {
+      lines.push(
+        `- **${formatUsd(s.wastedCostUsd)}** ${t(lang, 'waste', '浪费')} / ${formatUsd(s.totalCostUsd)} — \`${s.agent}\` **${s.projectName}** (peak ${formatTokens(s.peakContextTokens)}, ${s.turns} turns, id \`${s.sessionId.slice(0, 12)}\`)`
+      );
     }
     lines.push('');
   }
@@ -167,18 +199,21 @@ function formatAuditMarkdown(report: ReturnType<typeof runForensicAudit>, lang: 
 export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<string, unknown> | null> {
   const { id, method, params } = req;
 
-  if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
-    return null; // Notifications expect no response
+  // JSON-RPC 2.0: Notifications (requests without `id`) MUST NEVER receive a response!
+  if (id === undefined) {
+    return null;
   }
 
   if (method === 'initialize') {
+    const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+    const protocolVersion = SUPPORTED_PROTOCOLS.has(requested) ? requested : '2024-11-05';
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: '2024-11-05',
+        protocolVersion,
         capabilities: { tools: {} },
-        serverInfo: { name: 'tokenfat', version: SERVER_VERSION },
+        serverInfo: { name: 'tokenfat', version: VERSION },
       },
     };
   }
@@ -200,7 +235,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
     const args = (params?.arguments && typeof params.arguments === 'object'
       ? params.arguments
       : {}) as Record<string, unknown>;
-    const lang: Lang = args.lang === 'en' ? 'en' : 'zh';
+    const lang: Lang = args.lang === 'zh' ? 'zh' : 'en';
     const days = typeof args.days === 'number' && args.days > 0 ? Math.min(365, Math.round(args.days)) : 30;
     const redact = args.redact !== false;
     const homeDir = getHomeDir();
@@ -251,8 +286,10 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         bundle.staticAudit,
         options,
         bundle.scannedAgents,
-        Math.max(1, Date.now() - startMs)
+        Math.max(1, Date.now() - startMs),
+        bundle.warnings
       );
+      report.liveSavings = readLiveActiveSavings(homeDir, days);
 
       if (toolName === 'tokenfat_audit') {
         return {
@@ -278,8 +315,8 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         lines.push(
           t(
             lang,
-            'Run `npx tokenfat --cure --apply` in terminal to install Guard Hooks + `/handoff` + Context Hygiene across Claude, Antigravity & Codex.',
-            '在终端运行 `tokenfat --cure --apply --zh` 即可一次性给 Claude、Antigravity 和 Codex 装上实时防大象守卫 + `/handoff` 无痛换场 + 防复利纪律。'
+            'Run `npx tokenfat --cure --apply` in terminal to install Guard Hooks + `/handoff` + Context Hygiene across detected clients.',
+            '在终端运行 `npx tokenfat --cure --apply --zh` 即可为本机已安装的客户端装上实时防大象守卫 + `/handoff` 无痛换场 + 防复利纪律。'
           )
         );
         return {
@@ -294,7 +331,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
           typeof args.outputPath === 'string' && args.outputPath.trim()
             ? args.outputPath.trim()
             : path.join(homeDir, 'tokenfat-card.png');
-        const resolved = rawOut.startsWith('~') ? path.join(homeDir, rawOut.slice(1)) : path.resolve(rawOut);
+        const resolved = resolveWritableOutputPath(rawOut, homeDir);
         fs.mkdirSync(path.dirname(resolved), { recursive: true });
         const exported = await exportNutritionCard(report, lang, resolved);
         return {
@@ -341,7 +378,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
 
 /**
  * Starts the zero-dependency JSON-RPC 2.0 Stdio MCP server.
- * Supports BOTH standard MCP newline-delimited JSON and Content-Length framed messages.
+ * Supports BOTH standard MCP newline-delimited JSON and case-insensitive Content-Length framed messages.
  */
 export function startMcpStdioServer(): void {
   let buffer = Buffer.alloc(0);
@@ -362,6 +399,7 @@ export function startMcpStdioServer(): void {
     try {
       req = JSON.parse(rawJson) as JsonRpcRequest;
     } catch {
+      sendResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       return;
     }
     const resp = await handleMcpRequest(req);
@@ -372,21 +410,28 @@ export function startMcpStdioServer(): void {
     buffer = Buffer.concat([buffer, chunk]);
 
     while (buffer.length > 0) {
-      const str = buffer.toString('utf8');
-      if (str.startsWith('Content-Length:')) {
+      // Trim leading whitespace before detecting frame style
+      const probe = buffer.slice(0, Math.min(64, buffer.length)).toString('utf8');
+      const isContentLengthFrame = /^\s*content-length\s*:/i.test(probe);
+
+      if (isContentLengthFrame) {
         useContentLengthFraming = true;
         const headerEnd = buffer.indexOf('\r\n\r\n');
-        if (headerEnd === -1) break;
-        const header = buffer.slice(0, headerEnd).toString('utf8');
-        const match = /Content-Length:\s*(\d+)/i.exec(header);
+        const altEnd = headerEnd === -1 ? buffer.indexOf('\n\n') : -1;
+        const sepIdx = headerEnd !== -1 ? headerEnd : altEnd;
+        const sepLen = headerEnd !== -1 ? 4 : 2;
+        if (sepIdx === -1) break;
+
+        const header = buffer.slice(0, sepIdx).toString('utf8');
+        const match = /content-length:\s*(\d+)/i.exec(header);
         if (!match) {
-          buffer = buffer.slice(headerEnd + 4);
+          buffer = buffer.slice(sepIdx + sepLen);
           continue;
         }
         const len = Number(match[1]);
-        const totalNeeded = headerEnd + 4 + len;
+        const totalNeeded = sepIdx + sepLen + len;
         if (buffer.length < totalNeeded) break;
-        const body = buffer.slice(headerEnd + 4, totalNeeded).toString('utf8');
+        const body = buffer.slice(sepIdx + sepLen, totalNeeded).toString('utf8');
         buffer = buffer.slice(totalNeeded);
         void processMessage(body);
       } else {

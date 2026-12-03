@@ -12,6 +12,8 @@ export interface StaticCrossAuditResult {
   totalWastedCostUsd: number;
 }
 
+const TOKENFAT_SELF_ASSETS = new Set(['tokenfat', 'handoff']);
+
 /**
  * Cross-audits static MCP servers & Skills against actual historical tool calls & prompts.
  * Exposes "Zombie MCPs" and "Zombie Skills" configured in dotfiles/repos that were called
@@ -26,6 +28,7 @@ export function auditStaticCrossReference(
   const sessionsByAgent = new Map<AgentId, { count: number; turns: number; dominantModel: string }>();
 
   for (const s of sessions) {
+    if (s.mode !== 'forensic') continue;
     const entry = sessionsByAgent.get(s.agent) ?? {
       count: 0,
       turns: 0,
@@ -38,9 +41,12 @@ export function auditStaticCrossReference(
 
     for (const turn of s.turns) {
       const promptLower = (turn.userPrompt ?? '').toLowerCase();
+      const invokedSet = new Set((turn.invokedSkills ?? []).map((x) => x.toLowerCase()));
+
       for (const skill of staticAudit.configuredSkills) {
-        const key = `${skill.agent}:${skill.name.toLowerCase()}`;
-        if (promptLower.includes(skill.name.toLowerCase())) {
+        const sLower = skill.name.toLowerCase();
+        const key = `${skill.agent}:${sLower}`;
+        if (invokedSet.has(sLower) || promptLower.includes(sLower)) {
           skillReferenceCounts.set(key, (skillReferenceCounts.get(key) ?? 0) + 1);
         }
       }
@@ -50,11 +56,16 @@ export function auditStaticCrossReference(
           const key = `${s.agent}:${tc.mcpServer.toLowerCase()}`;
           mcpCallCounts.set(key, (mcpCallCounts.get(key) ?? 0) + 1);
         }
-        // Also detect skill loading via Skill tool or SKILL.md read
+        // Detect skill loading via Skill tool (`skillName`), slash command, or SKILL.md read
+        const skillLower = (tc.skillName ?? '').toLowerCase();
         const toolLower = `${tc.name} ${tc.filePath ?? ''}`.toLowerCase();
         for (const skill of staticAudit.configuredSkills) {
-          const key = `${skill.agent}:${skill.name.toLowerCase()}`;
-          if (toolLower.includes(skill.name.toLowerCase())) {
+          const sLower = skill.name.toLowerCase();
+          const key = `${skill.agent}:${sLower}`;
+          if (
+            (skillLower && (skillLower === sLower || skillLower.endsWith(`:${sLower}`))) ||
+            toolLower.includes(sLower)
+          ) {
             skillReferenceCounts.set(key, (skillReferenceCounts.get(key) ?? 0) + 1);
           }
         }
@@ -67,30 +78,32 @@ export function auditStaticCrossReference(
   let totalWastedCostUsd = 0;
 
   for (const mcp of staticAudit.configuredMcpServers) {
-    const key = `${mcp.agent}:${mcp.name.toLowerCase()}`;
+    const lowerName = mcp.name.toLowerCase();
+    // Never accuse tokenfat's own MCP server right after installation
+    if (TOKENFAT_SELF_ASSETS.has(lowerName)) continue;
+
+    const key = `${mcp.agent}:${lowerName}`;
     const calls = mcpCallCounts.get(key) ?? 0;
     if (calls > 0) continue;
 
+    // Honest audit: ONLY flag Zombie MCPs for agents where we actually observed forensic sessions!
+    // (Never fabricate 0-call accusations for Cursor Lite which has zero parsed logs.)
     const agentStats = sessionsByAgent.get(mcp.agent);
-    // For Cursor Lite or agents with 0 sessions in window, estimate modest 15 sessions/month tax
-    const effectiveSessions = agentStats ? agentStats.count : mcp.agent === 'cursor' ? 15 : 0;
-    const effectiveTurns = agentStats ? agentStats.turns : mcp.agent === 'cursor' ? 120 : 0;
-    if (effectiveSessions === 0) continue;
+    if (!agentStats || agentStats.count === 0) continue;
 
     const pricing = getModelPricing(
-      agentStats?.dominantModel ??
-        (mcp.agent === 'gemini'
+      agentStats.dominantModel ||
+        (mcp.agent === 'gemini' || mcp.agent === 'antigravity'
           ? 'gemini-2.5-pro'
           : mcp.agent === 'codex'
             ? 'gpt-5-codex'
             : 'claude-sonnet-4-5')
     );
 
-    // Conservative: 1 cache write per session + cache read on subsequent turns
-    const writeTokens = mcp.estimatedSchemaTokens * effectiveSessions;
-    const readTokens = mcp.estimatedSchemaTokens * Math.max(0, effectiveTurns - effectiveSessions);
-    // Apply 0.5 factor on Claude Code since modern Claude Code may defer some tools via Tool Search
-    const eagerFactor = mcp.agent === 'claude' ? 0.5 : 1.0;
+    const writeTokens = mcp.estimatedSchemaTokens * agentStats.count;
+    const readTokens = mcp.estimatedSchemaTokens * Math.max(0, agentStats.turns - agentStats.count);
+    // Apply 0.5 factor on Claude Code / Antigravity since modern clients defer many tool schemas
+    const eagerFactor = mcp.agent === 'claude' || mcp.agent === 'antigravity' ? 0.5 : 1.0;
 
     const wastedTokens = Math.round((writeTokens + readTokens) * eagerFactor);
     const wastedCostUsd =
@@ -111,14 +124,18 @@ export function auditStaticCrossReference(
   }
 
   for (const skill of staticAudit.configuredSkills) {
-    const key = `${skill.agent}:${skill.name.toLowerCase()}`;
+    const lowerName = skill.name.toLowerCase();
+    // Never flag or self-archive tokenfat's own installed helper skills!
+    if (TOKENFAT_SELF_ASSETS.has(lowerName)) continue;
+
+    const key = `${skill.agent}:${lowerName}`;
     const refs = skillReferenceCounts.get(key) ?? 0;
     if (refs > 0) continue;
 
     const agentStats = sessionsByAgent.get(skill.agent);
     if (!agentStats || agentStats.count === 0) continue;
 
-    // Only skill metadata (~120 tokens) is eagerly injected per session in modern skill systems
+    // Only skill metadata (~120-160 tokens) is eagerly injected per turn in modern progressive skill loaders
     const metadataTokens = Math.min(skill.estimatedTokens, 160);
     const pricing = getModelPricing(agentStats.dominantModel);
     const wastedTokens = metadataTokens * agentStats.turns;

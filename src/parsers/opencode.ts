@@ -78,13 +78,17 @@ export function buildOpenCodeSession(
       const state = (p.state && typeof p.state === 'object' ? p.state : {}) as Record<string, unknown>;
       const inputObj = (state.input && typeof state.input === 'object' ? state.input : {}) as Record<string, unknown>;
       const output = typeof state.output === 'string' ? state.output : JSON.stringify(state.output ?? '');
-      const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(name);
+      const mcpMatch = /^mcp__(.+?)__/i.exec(name);
+      const offset = typeof inputObj.offset === 'number' ? inputObj.offset : undefined;
+      const limit = typeof inputObj.limit === 'number' ? inputObj.limit : undefined;
+      const lineRange = offset !== undefined || limit !== undefined ? `${offset ?? 1}:${limit ?? 'end'}` : undefined;
 
       toolCalls.push({
         id: String(p.callID ?? `oc-${i}`),
         name,
         mcpServer: mcpMatch ? mcpMatch[1] : undefined,
         filePath: typeof inputObj.filePath === 'string' ? inputObj.filePath : typeof inputObj.path === 'string' ? inputObj.path : undefined,
+        lineRange,
         command: typeof inputObj.command === 'string' ? inputObj.command : undefined,
         resultChars: output.length,
         resultTokens: estimateTokens(output),

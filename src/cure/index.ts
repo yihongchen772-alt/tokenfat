@@ -1,7 +1,20 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AuditReport, Lang } from '../types.js';
 import { t } from '../i18n.js';
-import { c, formatUsd } from '../utils/format.js';
-import { applyDietPrescription } from '../prescriptions/diet-plan.js';
+import { c, formatTokens, formatUsd } from '../utils/format.js';
+import {
+  getAntigravityConfigDir,
+  getClaudeDesktopConfigPath,
+  safeReadJsonObject,
+} from '../utils/paths.js';
+import { getSqliteEngineStatus, type SqliteEngineKind } from '../utils/sqlite.js';
+import { readLiveActiveSavings } from '../history.js';
+import {
+  applyDietPrescription,
+  revertWorkspacePatches,
+  type WorkspacePatchRecord,
+} from '../prescriptions/diet-plan.js';
 import {
   DEFAULT_GUARD_CONFIG,
   evaluateGuardTranscript,
@@ -13,9 +26,11 @@ import { installHandoffCommands, uninstallHandoffCommands } from './handoff-cmd.
 import { installGlobalHygieneRules, uninstallGlobalHygieneRules } from './hygiene-rules.js';
 import { archiveZombieSkills, restoreArchivedSkills } from './zombie-archive.js';
 import {
+  detectInstalledClients,
   installCrossClientIntegrations,
   uninstallCrossClientIntegrations,
   type ClientInstallResult,
+  type DetectedClients,
 } from './clients.js';
 import { installToolDietHooks, uninstallToolDietHooks } from './tool-diet-hook.js';
 
@@ -24,6 +39,7 @@ export interface CureOptions {
   apply: boolean;
   strict: boolean;
   pruneZombies: boolean;
+  noShellRewrite?: boolean;
   lang: Lang;
   warnTokens?: number;
   critTokens?: number;
@@ -31,13 +47,71 @@ export interface CureOptions {
 
 export interface CureExecutionSummary {
   applied: boolean;
-  guardInstalled?: { hookPath: string; settingsPath: string };
-  toolDietInstalled?: { trimExecPath: string; claudeToolHookPath: string; agyToolHookPath: string };
+  guardInstalled?: { hookPath: string; settingsPath: string; updated: boolean; skippedReason?: string };
+  toolDietInstalled?: {
+    trimExecPath: string;
+    claudeToolHookPath: string;
+    agyToolHookPath: string;
+    claudeSettingsUpdated: boolean;
+    skippedReason?: string;
+  };
   handoffCommands: string[];
   hygieneFiles: string[];
   workspacePatches: string[];
   archivedSkills: string[];
+  warnings: string[];
   clientIntegrations?: ClientInstallResult;
+}
+
+interface InstallManifest {
+  updatedAt: string;
+  workspacePatches: WorkspacePatchRecord[];
+  createdHygieneFiles: string[];
+}
+
+function getInstallManifestPath(homeDir: string): string {
+  return path.join(homeDir, '.tokenfat', 'install-manifest.json');
+}
+
+function readInstallManifest(homeDir: string): InstallManifest {
+  const p = getInstallManifestPath(homeDir);
+  const parsed = safeReadJsonObject(p);
+  if (!parsed.ok || !parsed.exists) {
+    return { updatedAt: '', workspacePatches: [], createdHygieneFiles: [] };
+  }
+  return {
+    updatedAt: String(parsed.data.updatedAt ?? ''),
+    workspacePatches: Array.isArray(parsed.data.workspacePatches)
+      ? (parsed.data.workspacePatches as WorkspacePatchRecord[])
+      : [],
+    createdHygieneFiles: Array.isArray(parsed.data.createdHygieneFiles)
+      ? (parsed.data.createdHygieneFiles as string[])
+      : [],
+  };
+}
+
+function writeInstallManifest(homeDir: string, manifest: InstallManifest): void {
+  const p = getInstallManifestPath(homeDir);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+}
+
+function mergeWorkspacePatchRecords(
+  prev: WorkspacePatchRecord[],
+  next: WorkspacePatchRecord[]
+): WorkspacePatchRecord[] {
+  const byKey = new Map<string, WorkspacePatchRecord>();
+  for (const r of prev) byKey.set(`${r.kind}:${r.path}`, { ...r, addedEntries: [...r.addedEntries] });
+  for (const r of next) {
+    const k = `${r.kind}:${r.path}`;
+    const existing = byKey.get(k);
+    if (existing) {
+      existing.addedEntries = [...new Set([...existing.addedEntries, ...r.addedEntries])];
+    } else {
+      byKey.set(k, { ...r, addedEntries: [...r.addedEntries] });
+    }
+  }
+  return [...byKey.values()];
 }
 
 export function executeCure(report: AuditReport, opts: CureOptions): CureExecutionSummary {
@@ -48,8 +122,14 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
       hygieneFiles: [],
       workspacePatches: [],
       archivedSkills: [],
+      warnings: [],
     };
   }
+
+  // Snapshot which clients exist BEFORE installing anything so we never pollute uninstalled tools!
+  const detected = detectInstalledClients(opts.homeDir);
+  const enableShellRewrite = !opts.noShellRewrite;
+  const warnings: string[] = [];
 
   const guardConfig: GuardConfig = {
     ...DEFAULT_GUARD_CONFIG,
@@ -58,12 +138,54 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
     strictCacheBlock: opts.strict,
   };
 
-  const guardInstalled = installClaudeGuardHook(opts.homeDir, guardConfig);
-  const toolDietInstalled = installToolDietHooks(opts.homeDir);
-  const handoffCommands = installHandoffCommands(opts.homeDir);
-  const hygieneFiles = installGlobalHygieneRules(opts.homeDir);
+  const guardInstalled = installClaudeGuardHook(opts.homeDir, guardConfig, {
+    onlyIfClaudeExists: true,
+  });
+  if (guardInstalled.skippedReason && detected.claudeCode) {
+    warnings.push(guardInstalled.skippedReason);
+  }
+
+  const toolDietInstalled =
+    detected.claudeCode || detected.antigravity
+      ? installToolDietHooks(opts.homeDir, { enableShellRewrite, onlyIfClaudeExists: true })
+      : undefined;
+  if (toolDietInstalled?.skippedReason) {
+    warnings.push(toolDietInstalled.skippedReason);
+  }
+
+  const handoffCommands = installHandoffCommands(opts.homeDir, {
+    claude: detected.claudeCode,
+    gemini: detected.geminiCli,
+  });
+
+  const hygieneRes = installGlobalHygieneRules(opts.homeDir, {
+    claude: detected.claudeCode,
+    gemini: detected.geminiCli,
+  });
+
   const patchRes = applyDietPrescription(report.prescription);
-  const clientIntegrations = installCrossClientIntegrations(opts.homeDir, guardConfig);
+
+  const clientIntegrations = installCrossClientIntegrations(opts.homeDir, guardConfig, {
+    lang: opts.lang,
+    detected,
+    enableShellRewrite,
+  });
+  warnings.push(...clientIntegrations.skippedWarnings);
+
+  // Persist manifest so `--uncure` reverts 100% of workspace patches and created files cleanly!
+  const prevManifest = readInstallManifest(opts.homeDir);
+  const nextManifest: InstallManifest = {
+    updatedAt: new Date().toISOString(),
+    workspacePatches: mergeWorkspacePatchRecords(prevManifest.workspacePatches, patchRes.patchRecords),
+    createdHygieneFiles: [
+      ...new Set([
+        ...prevManifest.createdHygieneFiles,
+        ...hygieneRes.created,
+        ...clientIntegrations.createdHygieneFiles,
+      ]),
+    ],
+  };
+  writeInstallManifest(opts.homeDir, nextManifest);
 
   let archivedSkills: string[] = [];
   if (opts.pruneZombies) {
@@ -73,12 +195,13 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
 
   return {
     applied: true,
-    guardInstalled,
+    guardInstalled: guardInstalled.updated ? guardInstalled : undefined,
     toolDietInstalled,
     handoffCommands,
-    hygieneFiles,
+    hygieneFiles: hygieneRes.modified,
     workspacePatches: patchRes.writtenFiles,
     archivedSkills,
+    warnings,
     clientIntegrations,
   };
 }
@@ -122,8 +245,8 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        `Installs ~/.tokenfat/guard-hook.mjs into Claude Code UserPromptSubmit hook. Warns at 150K & 220K tokens${opts.strict ? ' + STRICT mode blocks accidental short prompts on expired caches!' : ' (add --strict to block accidental short prompts on expired caches).'}` ,
-        `将轻量本地脚本装进 Claude Code UserPromptSubmit 钩子：上下文超 150K / 220K 自动提醒换场${opts.strict ? ' + 已开启 STRICT 严格拦截（防止离开超时回来打“继续”白烧几美金）！' : '（加 --strict 可在缓存过期时直接拦截误发短消息）。'}`
+        `Installs guard hooks for detected Claude Code & Antigravity setups. Warns at 150K & 220K tokens${opts.strict ? ' + STRICT mode blocks accidental short prompts on expired caches!' : ' (add --strict to block accidental short prompts on expired caches).'}` ,
+        `为检测到的 Claude Code / Antigravity 装入轻量本地守卫：上下文超 150K / 220K 自动提醒换场${opts.strict ? ' + 已开启 STRICT 严格拦截（防止离开超时回来打“继续”白烧几美金）！' : '（加 --strict 可在缓存过期时直接拦截误发短消息）。'}`
       )
     )}`
   );
@@ -143,8 +266,12 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Auto-trims giant test/build/diff logs (>80 lines) while preserving exact exit codes & saving full logs to /tmp/tokenfat-logs/. Caps unread >250KB files to 200 lines & blocks lockfiles.',
-        'AI 跑测试/构建/diff 吐超 80 行时自动浓缩（保住报错行与精确退出码，完整日志存 /tmp/tokenfat-logs/）；直接拦死锁文件、超大文件自动限读 200 行，并实时累计省下的 Token！'
+        opts.noShellRewrite
+          ? 'File-shield only (--no-shell-rewrite): blocks lockfiles & caps unread >250KB text files to 200 lines (leaves Bash permissions.allow untouched).'
+          : 'Auto-trims giant test/build/log outputs (>80 lines, preserves exact exit codes, skips git diff & follow logs, saves raw logs to /tmp/tokenfat-logs/). Caps unread >250KB text files to 200 lines & blocks lockfiles. Pass --no-shell-rewrite to keep Bash commands untouched.',
+        opts.noShellRewrite
+          ? '已开启仅文件防护（--no-shell-rewrite）：仅拦锁文件与超大文件，不改写任何 Bash 命令（不影响现有权限白名单）。'
+          : '测试/构建日志超 80 行自动浓缩（保留报错与退出码，跳过 git diff 与流式 logs -f，完整日志存 /tmp/tokenfat-logs/）；拦死锁文件、>250KB 非媒体文本文件自动先读前 200 行。加 --no-shell-rewrite 可仅开文件防护不改写命令。'
       )
     )}`
   );
@@ -155,8 +282,8 @@ export function renderCureReport(
     `  ${c.bgGreen(' 3. HANDOFF ')} ${c.bold(
       t(
         lang,
-        'Painless `/handoff` Slash Command (Claude Code + Gemini CLI)',
-        '一键“无痛换场”斜杠命令 `/handoff`（同时装进 Claude Code + Gemini CLI）'
+        'Painless `/handoff` Command & Skill (detected clients only)',
+        '一键“无痛换场” `/handoff`（仅安装至本机已检测客户端）'
       )
     )}`
   );
@@ -164,7 +291,7 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Installs ~/.claude/commands/handoff.md & ~/.gemini/commands/handoff.toml. Run /handoff -> writes 35-line .tokenfat-handoff.md -> /clear -> resume at 2K tokens instead of 220K!',
+        'Run /handoff -> writes 35-line .tokenfat-handoff.md -> /clear -> resume at 2K tokens instead of 220K!',
         '遇到提醒只需敲 `/handoff`，自动把进度浓缩成 35 行交接文档 `.tokenfat-handoff.md`，`/clear` 开新场从 220K 秒降回 2K 且完全不丢记忆！'
       )
     )}`
@@ -176,8 +303,8 @@ export function renderCureReport(
     `  ${c.bgGreen(' 4. HYGIENE ')} ${c.bold(
       t(
         lang,
-        'Idempotent Context Hygiene Rules (CLAUDE.md + GEMINI.md)',
-        '防复利纪律自动植入（全局 CLAUDE.md + GEMINI.md，可无损卸载）'
+        'Idempotent Context Hygiene Rules (CLAUDE.md / GEMINI.md / AGENTS.md)',
+        '防复利纪律自动植入（CLAUDE.md / GEMINI.md / AGENTS.md，可无损卸载）'
       )
     )}`
   );
@@ -185,7 +312,7 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Injects a 4-bullet managed block teaching agents to pipe noisy logs (`| tail -n 60`), isolate browsing/large reads to subagents, and skip lockfiles.',
+        'Injects a 4-bullet managed block teaching agents to pipe noisy logs (`| tail -n 60`), isolate heavy exploration, and skip lockfiles.',
         '植入 4 条硬纪律：长日志必须截断、刷网页/读大文件必须派子代理隔离、禁止直接吞锁文件和构建产物。'
       )
     )}`
@@ -197,8 +324,8 @@ export function renderCureReport(
     `  ${c.bgGreen(' 5. BLOCK ')} ${c.bold(
       t(
         lang,
-        'Hard File Boundaries (.claude/settings.json permissions.deny + .geminiignore + .cursorignore)',
-        '工作区强边界拦截（.claude/settings.json permissions.deny + .geminiignore + .cursorignore）'
+        'Safe Workspace Boundaries (lockfiles, dist/, build/, *.log ONLY)',
+        '工作区安全边界（仅拦截锁文件、dist/build 与 *.log，绝不碰源码/package.json）'
       )
     )}`
   );
@@ -206,19 +333,19 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Blocks lockfiles, dist/, build/, and *.log at the permission layer (unlike .claudeignore which Read can bypass).',
-        '从权限层彻底封死锁文件、编译产物与巨型日志，避免 Read 绕过 .claudeignore。'
+        'Recorded in ~/.tokenfat/install-manifest.json so `npx tokenfat --uncure` reverts every workspace edit cleanly.',
+        '所有改动均登记在 ~/.tokenfat/install-manifest.json，`npx tokenfat --uncure` 可 100% 干净撤回。'
       )
     )}`
   );
   out.push('');
 
-  // Pillar 6: Universal Cross-Client Chat Integration (Antigravity + Codex + Claude Desktop)
+  // Pillar 6: Universal Cross-Client Chat Integration
   out.push(
     `  ${c.bgGreen(' 6. CLIENTS ')} ${c.bold(
       t(
         lang,
-        'Native Chat Integration: Antigravity + Codex + Claude Desktop (MCP + Skills + Hooks)',
+        'Native Chat Integration: Antigravity + Codex + Claude Desktop (MCP + Skills + 0-Token Guard)',
         '全客户端原生集成：Antigravity + Codex + Claude 桌面端（MCP + Skill + 零 Token 守卫）'
       )
     )}`
@@ -227,14 +354,13 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Installs tokenfat MCP server, global skills, /handoff & Antigravity zero-token PreInvocation guard hook across ~/.gemini/config, ~/.codex, and Claude Desktop.',
-        '自动接入 Antigravity（Skill + 0 Token 提示守卫 + MCP）、Codex（Skill + AGENTS.md + /handoff + MCP）和 Claude 桌面端（MCP），直接在对话框里就能体检和瘦身！'
+        'Registers tokenfat MCP server, skills & Antigravity zero-token PreInvocation guard ONLY for clients detected on your machine.',
+        '仅针对本机已安装的客户端自动接入 MCP Server、Skill 与 Antigravity 零 Token 守卫，绝不污染未安装的工具目录。'
       )
     )}`
   );
   out.push('');
 
-  // Pillar 7: Optional reversible zombie skill archive
   if (zombieSkills.length > 0) {
     out.push(
       `  ${c.bgYellow(' 7. PRUNE ')} ${c.bold(
@@ -264,7 +390,7 @@ export function renderCureReport(
       out.push(`    • Claude Guard: ${c.cyan(summary.guardInstalled.settingsPath)}`);
     }
     if (summary.toolDietInstalled) {
-      out.push(`    • Auto-Diet:    ${c.cyan(summary.toolDietInstalled.trimExecPath)} (+ Claude & Antigravity PreToolUse)`);
+      out.push(`    • Auto-Diet:    ${c.cyan(summary.toolDietInstalled.trimExecPath)} (+ PreToolUse hooks)`);
     }
     if (summary.clientIntegrations) {
       const ci = summary.clientIntegrations;
@@ -272,6 +398,7 @@ export function renderCureReport(
       if (ci.codex.length) out.push(`    • Codex:        ${c.cyan(ci.codex.join(', '))}`);
       if (ci.claudeDesktop.length) out.push(`    • Claude App:   ${c.cyan(ci.claudeDesktop.join(', '))}`);
       if (ci.claudeCode.length) out.push(`    • Claude Skill: ${c.cyan(ci.claudeCode.join(', '))}`);
+      if (ci.geminiCli.length) out.push(`    • Gemini Skill: ${c.cyan(ci.geminiCli.join(', '))}`);
     }
     for (const p of summary.handoffCommands) {
       out.push(`    • /handoff:     ${c.cyan(p)}`);
@@ -285,10 +412,13 @@ export function renderCureReport(
     if (summary.archivedSkills.length > 0) {
       out.push(`    • Archived:     ${c.yellow(summary.archivedSkills.join(', '))}`);
     }
+    for (const w of summary.warnings) {
+      out.push(`    ${c.yellow('⚠')} ${c.yellow(w)}`);
+    }
     out.push('');
     out.push(
       c.dim(
-        `  ${t(lang, 'Need to roll back anytime? Run:', '随时想无损卸载全部改动，只需运行：')} ${c.cyan('npx tokenfat --uncure')}`
+        `  ${t(lang, 'Check health anytime:', '随时检查安装状态：')} ${c.cyan('npx tokenfat --status')}   ${t(lang, 'Roll back 100%:', '随时 100% 还原：')} ${c.cyan('npx tokenfat --uncure')}`
       )
     );
   } else {
@@ -298,10 +428,10 @@ export function renderCureReport(
     out.push(`  ${c.cyan('npx tokenfat --cure --apply')}${opts.lang === 'zh' ? c.dim(' --zh') : ''}`);
     out.push(
       c.dim(
-        `  ${t(lang, 'Want strict cache-miss protection + zombie skill archiving too?', '需要严格拦截超时短消息 + 自动隔离僵尸 Skill？')}`
+        `  ${t(lang, 'Want strict cache-miss protection? Add --strict (or --no-shell-rewrite to keep Bash commands untouched):', '需要严格拦截超时短消息可加 --strict（不想改写 Bash 命令可加 --no-shell-rewrite）：')}`
       )
     );
-    out.push(`  ${c.cyan('npx tokenfat --cure --apply --strict --prune-zombies')}`);
+    out.push(`  ${c.cyan('npx tokenfat --cure --apply --strict')}`);
   }
   out.push('');
   return out.join('\n');
@@ -311,22 +441,160 @@ export function executeUncure(homeDir: string): {
   guardRemoved: boolean;
   handoffRemoved: string[];
   hygieneRemoved: string[];
+  workspaceReverted: string[];
   skillsRestored: string[];
   clientIntegrationsRemoved: string[];
 } {
+  const manifest = readInstallManifest(homeDir);
+  const createdHygieneSet = new Set(manifest.createdHygieneFiles);
+
   const g = uninstallClaudeGuardHook(homeDir);
   const td = uninstallToolDietHooks(homeDir);
   const h = uninstallHandoffCommands(homeDir);
-  const hy = uninstallGlobalHygieneRules(homeDir);
+  const hy = uninstallGlobalHygieneRules(homeDir, createdHygieneSet);
+  const ws = revertWorkspacePatches(manifest.workspacePatches);
   const r = restoreArchivedSkills(homeDir);
-  const ci = uninstallCrossClientIntegrations(homeDir);
+  const ci = uninstallCrossClientIntegrations(homeDir, createdHygieneSet);
+
+  const manifestPath = getInstallManifestPath(homeDir);
+  if (fs.existsSync(manifestPath)) {
+    try {
+      fs.unlinkSync(manifestPath);
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     guardRemoved: g.removed || td.length > 0,
     handoffRemoved: h,
     hygieneRemoved: hy,
+    workspaceReverted: ws,
     skillsRestored: r.restored.map((e) => e.name),
     clientIntegrationsRemoved: [...ci.removed, ...td],
   };
+}
+
+export interface InstallStatusSnapshot {
+  nodeVersion: string;
+  sqliteEngine: SqliteEngineKind;
+  detectedClients: DetectedClients;
+  activeComponents: {
+    claudeGuardHook: boolean;
+    claudeToolDietHook: boolean;
+    antigravityHooks: boolean;
+    antigravityMcp: boolean;
+    codexMcp: boolean;
+    claudeDesktopMcp: boolean;
+    handoffCount: number;
+    workspacePatchesTracked: number;
+  };
+  liveSavings?: {
+    eventsCount: number;
+    rawTokensSaved: number;
+    compoundedTokensSaved: number;
+    estimatedUsdSaved: number;
+  };
+}
+
+export async function getInstallStatus(homeDir: string): Promise<InstallStatusSnapshot> {
+  const detectedClients = detectInstalledClients(homeDir);
+  const sqliteEngine = await getSqliteEngineStatus();
+
+  const claudeSettings = safeReadJsonObject(path.join(homeDir, '.claude', 'settings.json'));
+  const ccHooksStr = claudeSettings.ok ? JSON.stringify(claudeSettings.data.hooks ?? {}) : '';
+
+  const agyCfg = getAntigravityConfigDir(homeDir);
+  const agyHooks = safeReadJsonObject(path.join(agyCfg, 'hooks.json'));
+  const agyMcp = safeReadJsonObject(path.join(agyCfg, 'mcp_config.json'));
+  const claudeDesk = safeReadJsonObject(getClaudeDesktopConfigPath(homeDir));
+
+  const codexTomlPath = path.join(homeDir, '.codex', 'config.toml');
+  const codexHasMcp =
+    fs.existsSync(codexTomlPath) &&
+    /^\s*\[mcp_servers\.tokenfat\]/m.test(fs.readFileSync(codexTomlPath, 'utf8'));
+
+  const handoffFiles = [
+    path.join(homeDir, '.claude', 'commands', 'handoff.md'),
+    path.join(homeDir, '.gemini', 'commands', 'handoff.toml'),
+    path.join(agyCfg, 'skills', 'handoff', 'SKILL.md'),
+    path.join(homeDir, '.codex', 'prompts', 'handoff.md'),
+  ].filter((p) => fs.existsSync(p));
+
+  const manifest = readInstallManifest(homeDir);
+
+  return {
+    nodeVersion: process.version,
+    sqliteEngine,
+    detectedClients,
+    activeComponents: {
+      claudeGuardHook: ccHooksStr.includes('guard-hook.mjs'),
+      claudeToolDietHook: ccHooksStr.includes('claude-tool-diet.mjs'),
+      antigravityHooks: agyHooks.ok && 'tokenfat-guard' in agyHooks.data,
+      antigravityMcp:
+        agyMcp.ok &&
+        typeof agyMcp.data.mcpServers === 'object' &&
+        agyMcp.data.mcpServers !== null &&
+        'tokenfat' in (agyMcp.data.mcpServers as Record<string, unknown>),
+      codexMcp: codexHasMcp,
+      claudeDesktopMcp:
+        claudeDesk.ok &&
+        typeof claudeDesk.data.mcpServers === 'object' &&
+        claudeDesk.data.mcpServers !== null &&
+        'tokenfat' in (claudeDesk.data.mcpServers as Record<string, unknown>),
+      handoffCount: handoffFiles.length,
+      workspacePatchesTracked: manifest.workspacePatches.length,
+    },
+    liveSavings: readLiveActiveSavings(homeDir, 30),
+  };
+}
+
+export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): string {
+  const out: string[] = [];
+  const line = c.dim('─'.repeat(70));
+  const ok = (v: boolean) => (v ? c.brightGreen('● active') : c.dim('○ off'));
+  const det = (v: boolean) => (v ? c.cyan('detected') : c.dim('not installed'));
+
+  out.push('');
+  out.push(
+    `${c.bold(c.brightCyan('🩺 tokenfat --status'))}  ${c.dim('•')}  ${t(
+      lang,
+      'Local Environment & Active Cure Doctor',
+      '本地环境与主动治疗健康体检'
+    )}`
+  );
+  out.push(line);
+  out.push(
+    `  ${c.bold('Runtime:')}  Node ${c.cyan(status.nodeVersion)}  ·  SQLite engine: ${
+      status.sqliteEngine === 'unavailable'
+        ? c.yellow('unavailable (upgrade to Node >=22.5 or install sqlite3 CLI for OpenCode/Cursor)')
+        : c.brightGreen(status.sqliteEngine)
+    }`
+  );
+  out.push('');
+  out.push(c.bold(t(lang, '  Detected AI Clients:', '  已检测到的 AI 客户端：')));
+  out.push(`    Claude Code:    ${det(status.detectedClients.claudeCode)}   |   Antigravity:   ${det(status.detectedClients.antigravity)}`);
+  out.push(`    Codex:          ${det(status.detectedClients.codex)}   |   Gemini CLI:    ${det(status.detectedClients.geminiCli)}`);
+  out.push(`    Claude Desktop: ${det(status.detectedClients.claudeDesktop)}   |   OpenCode:      ${det(status.detectedClients.opencode)}`);
+  out.push(`    Cursor:         ${det(status.detectedClients.cursor)}`);
+  out.push('');
+  out.push(c.bold(t(lang, '  Active Cure Components:', '  已激活的主动治疗组件：')));
+  out.push(`    Claude Guard Hook:      ${ok(status.activeComponents.claudeGuardHook)}`);
+  out.push(`    Claude PreToolUse Diet: ${ok(status.activeComponents.claudeToolDietHook)}`);
+  out.push(`    Antigravity Hooks:      ${ok(status.activeComponents.antigravityHooks)}`);
+  out.push(`    MCP Server Registered:  Antigravity ${ok(status.activeComponents.antigravityMcp)}  ·  Codex ${ok(status.activeComponents.codexMcp)}  ·  Claude App ${ok(status.activeComponents.claudeDesktopMcp)}`);
+  out.push(`    /handoff Installed:     ${status.activeComponents.handoffCount} client(s)   ·   Tracked workspace patches: ${status.activeComponents.workspacePatchesTracked}`);
+  if (status.liveSavings && status.liveSavings.eventsCount > 0) {
+    out.push('');
+    out.push(
+      `  ${c.brightGreen(c.bold('🛡️ ' + t(lang, '30d Live Active-Cure Savings:', '近 30 天自动守卫实测省下：')))} ` +
+        `${c.brightGreen(c.bold(formatTokens(status.liveSavings.compoundedTokensSaved) + ' tok'))} ` +
+        `(~${formatUsd(status.liveSavings.estimatedUsdSaved)}, ${status.liveSavings.eventsCount}x)`
+    );
+  }
+  out.push(line);
+  out.push('');
+  return out.join('\n');
 }
 
 export {
@@ -335,6 +603,7 @@ export {
   evaluateGuardTranscript,
   archiveZombieSkills,
   restoreArchivedSkills,
+  detectInstalledClients,
   installCrossClientIntegrations,
   uninstallCrossClientIntegrations,
 };

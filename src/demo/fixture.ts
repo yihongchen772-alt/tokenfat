@@ -347,10 +347,40 @@ export function buildDemoDataset(): {
     );
   }
 
+  // 8. Antigravity Session: Large Playwright/browser test run with Gemini 3 Pro
+  const agyTurns: NormalizedTurn[] = [];
+  const t7 = now - 2 * day - 3 * hour;
+  for (let i = 0; i < 10; i++) {
+    const isDrop = i === 6;
+    agyTurns.push(
+      makeTurn(i, t7 + i * 2 * min + (isDrop ? 11 * min : 0), 'gemini-3-pro', {
+        userPrompt: i === 0 ? 'Debug checkout modal layout and verify E2E screenshots' : isDrop ? 'continue' : undefined,
+        input: i === 0 ? 42_000 : isDrop ? 96_000 : 2_800,
+        cacheRead: i === 0 || isDrop ? 0 : 88_000 + i * 3_600,
+        output: 1_250,
+        isEstimatedCost: true,
+        toolCalls:
+          i === 1
+            ? [
+                {
+                  id: 'agy-1',
+                  name: 'run_command',
+                  command: 'npx playwright test',
+                  resultChars: 88_000,
+                  resultTokens: 23_100,
+                  isError: false,
+                },
+              ]
+            : [],
+      })
+    );
+  }
+
   const sessions: NormalizedSession[] = [
     packSession('sess-claude-billing', 'claude', '/Users/dev/saas-billing', 'saas-billing', 'claude-opus-4-6', claudeTurnsA),
     packSession('sess-claude-ui', 'claude', '/Users/dev/analytics-web', 'analytics-web', 'claude-sonnet-4-6', claudeTurnsB),
     packSession('sess-claude-lean', 'claude', '/Users/dev/saas-billing', 'saas-billing', 'claude-opus-4-6', claudeLeanTurns),
+    packSession('sess-agy-e2e', 'antigravity', '/Users/dev/analytics-web', 'analytics-web', 'gemini-3-pro', agyTurns, true),
     packSession('sess-gemini-api', 'gemini', '/Users/dev/saas-billing', 'saas-billing', 'gemini-2.5-pro', geminiTurns, true),
     packSession('sess-gemini-sdk', 'gemini', '/Users/dev/sdk-ts', 'sdk-ts', 'gemini-2.5-pro', geminiLeanTurns, true),
     packSession('sess-codex-build', 'codex', '/Users/dev/monorepo-core', 'monorepo-core', 'gpt-5-codex', codexTurns),

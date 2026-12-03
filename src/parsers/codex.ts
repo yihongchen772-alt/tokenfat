@@ -114,7 +114,7 @@ export function parseCodexSessionContent(
         const meta = pendingTools.get(payload.call_id);
         const output = typeof payload.output === 'string' ? payload.output : JSON.stringify(payload.output ?? '');
         const toolName = meta?.name ?? 'shell';
-        const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(toolName);
+        const mcpMatch = /^mcp__(.+?)__/i.exec(toolName);
         turnToolCalls.push({
           id: payload.call_id,
           name: toolName,
@@ -142,34 +142,46 @@ export function parseCodexSessionContent(
       let dOutput = 0;
       let dReasoning = 0;
 
-      if (last && typeof last === 'object') {
-        const rawIn = Number(last.input_tokens || 0);
-        dCached = Number(last.cached_input_tokens || 0);
-        dInput = rawIn >= dCached ? rawIn - dCached : rawIn;
-        dOutput = Number(last.output_tokens || 0);
-        dReasoning = Number(last.reasoning_output_tokens || 0);
-        // Sync prevTotal if total_token_usage present
-        if (tot && typeof tot === 'object') {
-          prevTotal = {
-            input: Number(tot.input_tokens || 0),
-            cached: Number(tot.cached_input_tokens || 0),
-            output: Number(tot.output_tokens || 0),
-            reasoning: Number(tot.reasoning_output_tokens || 0),
-          };
-        }
-      } else if (tot && typeof tot === 'object') {
+      if (tot && typeof tot === 'object') {
         const curIn = Number(tot.input_tokens || 0);
         const curCached = Number(tot.cached_input_tokens || 0);
         const curOut = Number(tot.output_tokens || 0);
         const curReason = Number(tot.reasoning_output_tokens || 0);
 
-        const rawDeltaIn = Math.max(0, curIn - prevTotal.input);
-        dCached = Math.max(0, curCached - prevTotal.cached);
-        dInput = rawDeltaIn >= dCached ? rawDeltaIn - dCached : rawDeltaIn;
-        dOutput = Math.max(0, curOut - prevTotal.output);
-        dReasoning = Math.max(0, curReason - prevTotal.reasoning);
+        // Skip duplicate/heartbeat token_count snapshots where cumulative totals did not advance!
+        if (
+          curIn === prevTotal.input &&
+          curCached === prevTotal.cached &&
+          curOut === prevTotal.output &&
+          curReason === prevTotal.reasoning
+        ) {
+          continue;
+        }
+
+        const monotonic =
+          curIn >= prevTotal.input && curCached >= prevTotal.cached && curOut >= prevTotal.output;
+
+        if (monotonic) {
+          const rawDeltaIn = Math.max(0, curIn - prevTotal.input);
+          dCached = Math.max(0, curCached - prevTotal.cached);
+          dInput = rawDeltaIn >= dCached ? rawDeltaIn - dCached : rawDeltaIn;
+          dOutput = Math.max(0, curOut - prevTotal.output);
+          dReasoning = Math.max(0, curReason - prevTotal.reasoning);
+        } else if (last && typeof last === 'object') {
+          const rawIn = Number(last.input_tokens || 0);
+          dCached = Number(last.cached_input_tokens || 0);
+          dInput = rawIn >= dCached ? rawIn - dCached : rawIn;
+          dOutput = Number(last.output_tokens || 0);
+          dReasoning = Number(last.reasoning_output_tokens || 0);
+        }
 
         prevTotal = { input: curIn, cached: curCached, output: curOut, reasoning: curReason };
+      } else if (last && typeof last === 'object') {
+        const rawIn = Number(last.input_tokens || 0);
+        dCached = Number(last.cached_input_tokens || 0);
+        dInput = rawIn >= dCached ? rawIn - dCached : rawIn;
+        dOutput = Number(last.output_tokens || 0);
+        dReasoning = Number(last.reasoning_output_tokens || 0);
       } else {
         continue;
       }
@@ -260,9 +272,25 @@ export async function scanCodexSessions(
     }
   }
 
-  // Codex Desktop fallback: read threads from ~/.codex/state_5.sqlite when rollout JSONLs were pruned
-  const stateDbPath = path.join(homeDir, '.codex', 'state_5.sqlite');
-  if (fs.existsSync(stateDbPath)) {
+  // Codex Desktop fallback: read threads from newest ~/.codex/state_*.sqlite when rollout JSONLs were pruned
+  const codexRoot = path.join(homeDir, '.codex');
+  let stateDbPath: string | undefined;
+  if (fs.existsSync(codexRoot)) {
+    try {
+      const candidates = fs
+        .readdirSync(codexRoot)
+        .filter((f) => /^state_\d+\.sqlite$/i.test(f))
+        .sort((a, b) => {
+          const na = Number(/\d+/.exec(a)?.[0] ?? 0);
+          const nb = Number(/\d+/.exec(b)?.[0] ?? 0);
+          return nb - na;
+        });
+      if (candidates.length > 0) stateDbPath = path.join(codexRoot, candidates[0]);
+    } catch {
+      // ignore
+    }
+  }
+  if (stateDbPath && fs.existsSync(stateDbPath)) {
     const db = await openReadOnlySqlite(stateDbPath);
     if (db) {
       try {
@@ -292,41 +320,31 @@ export async function scanCodexSessions(
           const updated = Number(r.updated_at_ms || created);
           const prompt = typeof r.first_user_message === 'string' ? r.first_user_message : undefined;
 
-          const estTurns = Math.max(1, Math.min(80, Math.round(totalTokens / 85_000)));
-          const avgCtx = Math.round((usage.inputTokens + usage.cacheReadTokens) / estTurns);
-          const turns: NormalizedTurn[] = [];
-          const perTurnUsage = emptyUsage();
-          perTurnUsage.inputTokens = Math.round(usage.inputTokens / estTurns);
-          perTurnUsage.cacheReadTokens = Math.round(usage.cacheReadTokens / estTurns);
-          perTurnUsage.outputTokens = Math.round(usage.outputTokens / estTurns);
-          const perTurnCost = costUsd / estTurns;
-
-          for (let i = 0; i < estTurns; i++) {
-            const growth = 0.4 + (1.2 * i) / Math.max(1, estTurns - 1);
-            turns.push({
-              index: i,
-              timestamp: created + Math.round(((updated - created) * i) / Math.max(1, estTurns - 1)),
-              model,
-              userPrompt: i === 0 ? prompt : undefined,
-              userPromptChars: i === 0 ? prompt?.length ?? 0 : 0,
-              usage: perTurnUsage,
-              costUsd: perTurnCost,
-              isEstimatedCost: true,
-              toolCalls: [],
-              contextWindowUsed: Math.round(avgCtx * growth),
-            });
-          }
-
+          // Honest single summary turn (mode: 'lite') so totals/cost are accurate WITHOUT
+          // fabricating fake multi-turn gaps that would trigger false Cache Miss or Elephant findings!
           sessions.push({
             id: sid,
             agent: 'codex',
-            mode: 'forensic',
+            mode: 'lite',
             projectPath: cwd,
             projectName: projectNameFromPath(cwd),
             startedAt: created,
             endedAt: updated,
             model,
-            turns,
+            turns: [
+              {
+                index: 0,
+                timestamp: updated || created,
+                model,
+                userPrompt: prompt,
+                userPromptChars: prompt?.length ?? 0,
+                usage,
+                costUsd,
+                isEstimatedCost: true,
+                toolCalls: [],
+                contextWindowUsed: Math.min(200_000, usage.inputTokens + usage.cacheReadTokens),
+              },
+            ],
             totalUsage: usage,
             totalCostUsd: costUsd,
             isEstimatedCost: true,
@@ -375,10 +393,11 @@ export function scanCodexStatic(homeDir: string, cwd: string): CodexStaticContri
   const toml = safeReadText(configTomlPath);
   if (toml) {
     const names: string[] = [];
-    const regex = /^\s*\[mcp_servers\.([^\]]+)\]/gm;
+    // Only match top-level [mcp_servers.<name>] tables, skipping nested sub-tables like [mcp_servers.github.env]!
+    const regex = /^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([^.\]\s]+))\]\s*(?:#.*)?$/gm;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(toml)) !== null) {
-      const name = m[1].replace(/['"]/g, '').trim();
+      const name = (m[1] || m[2] || m[3] || '').trim();
       if (name && !names.includes(name)) {
         names.push(name);
         mcpServers.push({

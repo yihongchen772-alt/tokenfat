@@ -2,6 +2,7 @@ import type {
   AgentId,
   AgentSummary,
   AuditReport,
+  FatSessionSummary,
   NormalizedSession,
   RoastPersona,
   ScanOptions,
@@ -38,12 +39,23 @@ function selectPersona(fatPct: number, categories: WasteCategoryBreakdown[]): Ro
   }
 }
 
+function sampleContextCurve(values: number[], maxPoints = 24): number[] {
+  if (values.length <= maxPoints) return values;
+  const out: number[] = [];
+  for (let i = 0; i < maxPoints; i++) {
+    const idx = Math.min(values.length - 1, Math.round((i * (values.length - 1)) / (maxPoints - 1)));
+    out.push(values[idx]);
+  }
+  return out;
+}
+
 export function runForensicAudit(
   sessions: NormalizedSession[],
   staticAudit: StaticAuditSnapshot,
   options: ScanOptions,
   scannedAgents: AgentId[],
-  scanDurationMs: number
+  scanDurationMs: number,
+  warnings: string[] = []
 ): AuditReport {
   const cacheRes = auditCacheMisses(sessions, options.redactPrompts);
   const toolRes = auditToolCompounding(sessions);
@@ -145,17 +157,63 @@ export function runForensicAudit(
   const grade = gradeFromFatPct(fatPct);
   const persona = selectPersona(fatPct, categories);
 
-  // Per-agent summary
+  // Per-agent & per-session waste rollups
   const wasteByAgent = new Map<AgentId, number>();
-  const bump = (agent: AgentId, usd: number) =>
+  const wasteBySession = new Map<string, number>();
+  const bumpAgent = (agent: AgentId, usd: number) =>
     wasteByAgent.set(agent, (wasteByAgent.get(agent) ?? 0) + usd * scale);
+  const bumpSess = (agent: AgentId, sid: string, usd: number) => {
+    const key = `${agent}:${sid}`;
+    wasteBySession.set(key, (wasteBySession.get(key) ?? 0) + usd * scale);
+  };
 
-  for (const inc of toolRes.incidents) bump(inc.agent, inc.wastedCostUsd);
-  for (const inc of cacheRes.incidents) bump(inc.agent, inc.extraCostUsd);
-  for (const inc of behRes.repeatedReads) bump(inc.agent, inc.wastedCostUsd);
-  for (const inc of behRes.thrashing) bump(inc.agent, inc.wastedCostUsd);
-  for (const inc of behRes.elephantSessions) bump(inc.agent, inc.wastedCostUsd);
-  for (const inc of staticRes.zombieAssets) bump(inc.agent, inc.estimatedWastedCostUsd);
+  for (const inc of toolRes.incidents) {
+    bumpAgent(inc.agent, inc.wastedCostUsd);
+    bumpSess(inc.agent, inc.sessionId, inc.wastedCostUsd);
+  }
+  for (const inc of cacheRes.incidents) {
+    bumpAgent(inc.agent, inc.extraCostUsd);
+    bumpSess(inc.agent, inc.sessionId, inc.extraCostUsd);
+  }
+  for (const inc of behRes.repeatedReads) {
+    bumpAgent(inc.agent, inc.wastedCostUsd);
+    bumpSess(inc.agent, inc.sessionId, inc.wastedCostUsd);
+  }
+  for (const inc of behRes.thrashing) {
+    bumpAgent(inc.agent, inc.wastedCostUsd);
+    bumpSess(inc.agent, inc.sessionId, inc.wastedCostUsd);
+  }
+  for (const inc of behRes.elephantSessions) {
+    bumpAgent(inc.agent, inc.wastedCostUsd);
+    bumpSess(inc.agent, inc.sessionId, inc.wastedCostUsd);
+  }
+  for (const inc of staticRes.zombieAssets) {
+    bumpAgent(inc.agent, inc.estimatedWastedCostUsd);
+  }
+
+  // Top 5 fattest sessions for direct actionable drill-down
+  const topFattestSessions: FatSessionSummary[] = sessions
+    .filter((s) => s.turns.length > 0 && s.totalCostUsd > 0)
+    .map((s) => {
+      const curve = s.turns.map((t) => t.contextWindowUsed);
+      const peakContextTokens = curve.length > 0 ? Math.max(...curve) : 0;
+      const rawSessWaste = wasteBySession.get(`${s.agent}:${s.id}`) ?? 0;
+      return {
+        agent: s.agent,
+        sessionId: s.id,
+        projectName: s.projectName,
+        model: s.model,
+        startedAt: s.startedAt,
+        turns: s.turns.length,
+        peakContextTokens,
+        totalTokens: sumTokens(s.totalUsage),
+        totalCostUsd: s.totalCostUsd,
+        wastedCostUsd: Math.min(s.totalCostUsd * 0.88, rawSessWaste),
+        contextCurve: sampleContextCurve(curve, 24),
+      };
+    })
+    .sort((a, b) => b.wastedCostUsd - a.wastedCostUsd || b.totalCostUsd - a.totalCostUsd)
+    .slice(0, 5);
 
   const agentSummaries: AgentSummary[] = [];
   const allAgentIds: AgentId[] = ['claude', 'antigravity', 'gemini', 'codex', 'opencode', 'cursor'];
@@ -218,8 +276,10 @@ export function runForensicAudit(
     topRepeatedReads: behRes.repeatedReads.slice(0, 6),
     topThrashing: behRes.thrashing.slice(0, 6),
     elephantSessions: behRes.elephantSessions.slice(0, 5),
+    topFattestSessions,
     zombieAssets: staticRes.zombieAssets.slice(0, 12),
     staticAudit,
+    warnings: warnings.length > 0 ? warnings : undefined,
     sessions,
     scanDurationMs,
   };
@@ -228,7 +288,8 @@ export function runForensicAudit(
     baseReport,
     toolRes.bashWasteCostUsd * scale,
     toolRes.noisyFilePaths,
-    options.cwd
+    options.cwd,
+    options.homeDir
   );
 
   return {

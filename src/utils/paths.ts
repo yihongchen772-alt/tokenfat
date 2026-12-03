@@ -18,6 +18,14 @@ export function getAntigravityBrainDir(homeDir: string): string {
   return path.join(homeDir, '.gemini', 'antigravity', 'brain');
 }
 
+export function getAntigravityBrainDirs(homeDir: string): string[] {
+  return [
+    path.join(homeDir, '.gemini', 'antigravity', 'brain'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'brain'),
+    path.join(homeDir, '.gemini', 'antigravity-ide', 'brain'),
+  ];
+}
+
 export function getAntigravityConfigDir(homeDir: string): string {
   return path.join(homeDir, '.gemini', 'config');
 }
@@ -50,6 +58,77 @@ export function getCursorStateDbCandidates(homeDir: string): string[] {
     path.join(homeDir, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb'),
     path.join(homeDir, 'AppData', 'Roaming', 'Cursor', 'User', 'globalStorage', 'state.vscdb'),
   ];
+}
+
+/**
+ * Resolves a stable Node.js binary path so installed hooks/MCP configs do NOT break
+ * after `brew upgrade node` or switching versions in nvm/volta/asdf/mise.
+ */
+export function resolveStableNodeBin(execPath = process.execPath): string {
+  if (process.platform === 'win32') return execPath;
+
+  // Homebrew Cellar versioned path (e.g. /opt/homebrew/Cellar/node/26.7.0/bin/node)
+  const cellarMatch = /^(.+?)\/Cellar\/node(?:@[^/]+)?\/[^/]+\/bin\/node$/i.exec(execPath);
+  if (cellarMatch) {
+    const stableBrew = path.join(cellarMatch[1], 'bin', 'node');
+    if (fs.existsSync(stableBrew)) return stableBrew;
+  }
+
+  // Volta / asdf / mise shims
+  const home = os.homedir();
+  const shimCandidates = [
+    path.join(home, '.volta', 'bin', 'node'),
+    path.join(home, '.local', 'share', 'mise', 'shims', 'node'),
+    path.join(home, '.asdf', 'shims', 'node'),
+  ];
+  for (const shim of shimCandidates) {
+    if (execPath.includes(path.dirname(path.dirname(shim))) && fs.existsSync(shim)) {
+      return shim;
+    }
+  }
+
+  // Fallback check: common stable symlinks if current execPath is version-pinned
+  if (/[/\\](?:Cellar|\.nvm[/\\]versions|\.fnm[/\\]node-versions)[/\\]/i.test(execPath)) {
+    for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+
+  return execPath;
+}
+
+/**
+ * Safely parses a JSON object file without ever clobbering JSONC (comments/trailing commas)
+ * or malformed user config files.
+ */
+export function safeReadJsonObject(
+  filePath: string
+): { ok: true; exists: boolean; data: Record<string, unknown> } | { ok: false; exists: true; error: string } {
+  if (!fs.existsSync(filePath)) {
+    return { ok: true, exists: false, data: {} };
+  }
+  let raw = '';
+  try {
+    raw = fs.readFileSync(filePath, 'utf8').trim();
+  } catch (err) {
+    return { ok: false, exists: true, error: err instanceof Error ? err.message : String(err) };
+  }
+  if (!raw) {
+    return { ok: true, exists: true, data: {} };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, exists: true, error: 'Root JSON value is not an object' };
+    }
+    return { ok: true, exists: true, data: parsed as Record<string, unknown> };
+  } catch (err) {
+    return {
+      ok: false,
+      exists: true,
+      error: `Invalid JSON or JSONC comments (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
 }
 
 export function walkFiles(
@@ -113,7 +192,7 @@ export function shortenHome(filePath: string, homeDir: string): string {
 
 export function projectNameFromPath(p: string): string {
   if (!p) return 'unknown';
-  const cleaned = p.replace(/\/+$/, '');
+  const cleaned = p.replace(/[/\\]+$/, '');
   const base = path.basename(cleaned);
   return base || cleaned;
 }

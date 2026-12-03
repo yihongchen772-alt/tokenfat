@@ -51,13 +51,17 @@ function extractGeminiToolCalls(rawToolCalls: unknown): ToolCallRecord[] {
             ? args.absolute_path
             : undefined;
     const command = typeof args.command === 'string' ? args.command : undefined;
-    const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(name) || /^([a-z0-9-]+)__/i.exec(name);
+    const mcpMatch = /^mcp__(.+?)__/i.exec(name) || /^([a-z0-9_-]+)__/i.exec(name);
+    const offset = typeof args.offset === 'number' ? args.offset : typeof args.start_line === 'number' ? args.start_line : undefined;
+    const limit = typeof args.limit === 'number' ? args.limit : typeof args.end_line === 'number' ? args.end_line : undefined;
+    const lineRange = offset !== undefined || limit !== undefined ? `${offset ?? 1}:${limit ?? 'end'}` : undefined;
 
     results.push({
       id: typeof tc.id === 'string' ? tc.id : `gtool-${i}`,
       name,
       mcpServer: mcpMatch ? mcpMatch[1] : undefined,
       filePath,
+      lineRange,
       command,
       resultChars: resultText.length,
       resultTokens: estimateTokens(resultText),

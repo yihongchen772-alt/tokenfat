@@ -10,7 +10,13 @@ import {
   truncate,
 } from '../utils/format.js';
 
-function gradeColors(grade: FatGrade): { bg: string; softBg: string; fg: string; ringStart: string; ringEnd: string } {
+function gradeColors(
+  grade: FatGrade,
+  hasData: boolean
+): { bg: string; softBg: string; fg: string; ringStart: string; ringEnd: string } {
+  if (!hasData) {
+    return { bg: '#8e8e93', softBg: '#f2f2f7', fg: '#636366', ringStart: '#c7c7cc', ringEnd: '#8e8e93' };
+  }
   switch (grade) {
     case 'A':
       return { bg: '#34c759', softBg: '#e6f9ec', fg: '#1e9e49', ringStart: '#34c759', ringEnd: '#30d158' };
@@ -36,7 +42,8 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
   const H = 1160;
   const pad = 44;
   const innerW = W - pad * 2;
-  const gc = gradeColors(report.grade);
+  const hasData = report.totalSessions > 0 || Boolean(report.staticAudit.cursorDisk);
+  const gc = gradeColors(report.grade, hasData);
 
   const fontSans =
     lang === 'zh'
@@ -53,40 +60,61 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
   const agentsList =
     report.agentSummaries.map((a) => a.label).join('  ·  ') || 'Claude Code · Antigravity · Codex · Gemini CLI · Cursor';
 
-  const personaTitle = lang === 'zh' ? report.persona.titleZh : report.persona.titleEn;
-  const personaRoast = truncate(lang === 'zh' ? report.persona.roastZh : report.persona.roastEn, lang === 'zh' ? 36 : 70);
+  const personaBadge = hasData ? report.persona.badge : 'EMPTY';
+  const personaTitle = hasData
+    ? lang === 'zh'
+      ? report.persona.titleZh
+      : report.persona.titleEn
+    : t(lang, 'No Local Sessions Found', '暂未扫到本地会话');
+  const personaRoast = hasData
+    ? truncate(lang === 'zh' ? report.persona.roastZh : report.persona.roastEn, lang === 'zh' ? 40 : 105)
+    : t(lang, 'Run `npx tokenfat --demo` to preview, or expand `--days 90`.', '可运行 `npx tokenfat --demo --zh` 预览效果，或加大 `--days 90`。');
 
   // Activity Ring math: r=64 -> circumference = 402.1
   const ringCirc = 402.1;
-  const ringDash = Math.max(24, Math.min(ringCirc, Math.round((report.fatPct / 100) * ringCirc)));
+  const ringDash = hasData
+    ? Math.max(24, Math.min(ringCirc, Math.round((report.fatPct / 100) * ringCirc)))
+    : 0;
 
   // Top 5 waste categories inside iOS inset grouped container
   const rows = report.categories.slice(0, 5);
   const maxRowCost = Math.max(...rows.map((r) => r.wastedCostUsd), 0.01);
 
   let rowsSvg = '';
-  let rowY = 486;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const dotColor = ROW_HIG_COLORS[i % ROW_HIG_COLORS.length];
-    const label = escapeXml(truncate(lang === 'zh' ? r.labelZh : r.labelEn, 26));
-    const pctStr = escapeXml(formatPct(r.shareOfWastePct));
-    const costStr = escapeXml(formatUsd(r.wastedCostUsd));
-    const tokStr = escapeXml(`${formatTokens(r.wastedTokens)} tok · ${r.incidentCount}x`);
-    const barW = Math.max(10, Math.round((r.wastedCostUsd / maxRowCost) * 165));
+  if (rows.length === 0) {
+    rowsSvg = `
+      <text x="${W / 2}" y="610" text-anchor="middle" font-family="${fontSans}" font-size="17" font-weight="700" fill="#6e6e73">${escapeXml(
+        hasData
+          ? t(lang, 'Zero significant waste categories detected — super clean!', '未检出明显浪费项，非常健康！')
+          : t(lang, `No agent sessions found in the last ${report.windowDays} days`, `近 ${report.windowDays} 天未检测到本地 Agent 会话`)
+      )}</text>
+      <text x="${W / 2}" y="638" text-anchor="middle" font-family="${fontMono}" font-size="13" fill="#86868b">${escapeXml(
+        t(lang, 'Tip: npx tokenfat --demo --card', '提示：npx tokenfat --demo --zh --card')
+      )}</text>`;
+  } else {
+    let rowY = 486;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const dotColor = ROW_HIG_COLORS[i % ROW_HIG_COLORS.length];
+      const label = escapeXml(truncate(lang === 'zh' ? r.labelZh : r.labelEn, 26));
+      const pctStr = escapeXml(formatPct(r.shareOfWastePct));
+      const costStr = escapeXml(formatUsd(r.wastedCostUsd));
+      const tokStr = escapeXml(`${formatTokens(r.wastedTokens)} tok · ${r.incidentCount}x`);
+      const barW = Math.max(10, Math.round((r.wastedCostUsd / maxRowCost) * 165));
 
-    rowsSvg += `
-      <g transform="translate(0, ${rowY})">
-        <circle cx="${pad + 46}" cy="-5" r="5.5" fill="${dotColor}"/>
-        <text x="${pad + 64}" y="0" font-family="${fontSans}" font-size="17" font-weight="700" fill="#1d1d1f">${label}</text>
-        <text x="${pad + 64}" y="20" font-family="${fontMono}" font-size="12" fill="#86868b">${tokStr}</text>
-        <rect x="${pad + 392}" y="-11" width="165" height="11" rx="5.5" fill="#e5e5ea"/>
-        <rect x="${pad + 392}" y="-11" width="${barW}" height="11" rx="5.5" fill="${dotColor}"/>
-        <text x="${W - pad - 110}" y="0" text-anchor="end" font-family="${fontMono}" font-size="17" font-weight="800" fill="#1d1d1f">${costStr}</text>
-        <text x="${W - pad - 42}" y="0" text-anchor="end" font-family="${fontMono}" font-size="15" font-weight="600" fill="#6e6e73">${pctStr}</text>
-        ${i < rows.length - 1 ? `<line x1="${pad + 64}" y1="33" x2="${W - pad - 42}" y2="33" stroke="#e5e5ea" stroke-width="1"/>` : ''}
-      </g>`;
-    rowY += 58;
+      rowsSvg += `
+        <g transform="translate(0, ${rowY})">
+          <circle cx="${pad + 46}" cy="-5" r="5.5" fill="${dotColor}"/>
+          <text x="${pad + 64}" y="0" font-family="${fontSans}" font-size="17" font-weight="700" fill="#1d1d1f">${label}</text>
+          <text x="${pad + 64}" y="20" font-family="${fontMono}" font-size="12" fill="#86868b">${tokStr}</text>
+          <rect x="${pad + 392}" y="-11" width="165" height="11" rx="5.5" fill="#e5e5ea"/>
+          <rect x="${pad + 392}" y="-11" width="${barW}" height="11" rx="5.5" fill="${dotColor}"/>
+          <text x="${W - pad - 110}" y="0" text-anchor="end" font-family="${fontMono}" font-size="17" font-weight="800" fill="#1d1d1f">${costStr}</text>
+          <text x="${W - pad - 42}" y="0" text-anchor="end" font-family="${fontMono}" font-size="15" font-weight="600" fill="#6e6e73">${pctStr}</text>
+          ${i < rows.length - 1 ? `<line x1="${pad + 64}" y1="33" x2="${W - pad - 42}" y2="33" stroke="#e5e5ea" stroke-width="1"/>` : ''}
+        </g>`;
+      rowY += 58;
+    }
   }
 
   // Highlight Box 1: Most Expensive Single Prompt
@@ -95,20 +123,20 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
     ? escapeXml(`"${truncate(expPrompt.promptText, lang === 'zh' ? 28 : 44)}"`)
     : escapeXml(t(lang, 'No single-message blowups detected', '未检测到单句天价消费'));
   const promptPrice = expPrompt ? escapeXml(formatUsd(expPrompt.turnCostUsd)) : '$0.00';
-  const promptMeta = expPrompt
-    ? escapeXml(`${expPrompt.agent.toUpperCase()}  ·  ${expPrompt.projectName}  ·  CTX ${formatTokens(expPrompt.contextTokens)}`)
-    : '';
+  const promptHeader = expPrompt
+    ? `${escapeXml(t(lang, 'MOST EXPENSIVE SINGLE MESSAGE', '本期最贵一句废话'))}  ·  ${escapeXml(`${expPrompt.agent.toUpperCase()}  ·  ${expPrompt.projectName}  ·  CTX ${formatTokens(expPrompt.contextTokens)}`)}`
+    : escapeXml(t(lang, 'MOST EXPENSIVE SINGLE MESSAGE', '本期最贵一句废话'));
 
-  // Highlight Box 2: Zombie MCPs / Cursor Disk / Secret Alert
+  // Highlight Box 2: Zombie MCPs / Cursor Disk / Secret Alert (consistent unique count!)
   const zombieMcps = report.zombieAssets.filter((z) => z.kind === 'mcp');
   const uniqueZombieNames = [...new Set(zombieMcps.map((z) => z.name))];
   const zombieLine =
-    zombieMcps.length > 0
+    uniqueZombieNames.length > 0
       ? escapeXml(
           t(
             lang,
-            `${zombieMcps.length} Zombie MCP(s) (0 calls): ${uniqueZombieNames.slice(0, 5).join(', ')}${uniqueZombieNames.length > 5 ? ` +${uniqueZombieNames.length - 5}` : ''}`,
-            `${zombieMcps.length} 个僵尸 MCP（0 调用）：${uniqueZombieNames.slice(0, 5).join(', ')}${uniqueZombieNames.length > 5 ? ` +${uniqueZombieNames.length - 5}` : ''}`
+            `${uniqueZombieNames.length} Zombie MCP(s) (0 calls): ${uniqueZombieNames.slice(0, 5).join(', ')}${uniqueZombieNames.length > 5 ? ` +${uniqueZombieNames.length - 5}` : ''}`,
+            `${uniqueZombieNames.length} 个僵尸 MCP（0 调用）：${uniqueZombieNames.slice(0, 5).join(', ')}${uniqueZombieNames.length > 5 ? ` +${uniqueZombieNames.length - 5}` : ''}`
           )
         )
       : escapeXml(t(lang, '0 Zombie MCPs — clean config', '0 个僵尸 MCP，配置很干净'));
@@ -145,6 +173,9 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
       `主动治疗预计：${formatUsd(rx.beforeMonthlyUsd)}/月  ->  ${formatUsd(rx.afterMonthlyUsd)}/月  （月省 ${formatUsd(rx.estimatedMonthlySavingsUsd)} · -${formatPct(rx.estimatedSavingsPct)}）`
     )
   );
+
+  const gradeText = hasData ? report.grade : '—';
+  const gradeSubtext = hasData ? gradeLabel(report.grade, lang) : t(lang, 'NO DATA', '无数据');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
@@ -192,9 +223,8 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
   <!-- Hero Apple Activity Ring + Metrics -->
   <g transform="translate(${pad + 104}, ${pad + 220})">
     <circle cx="0" cy="0" r="64" fill="none" stroke="#f2f2f7" stroke-width="18"/>
-    <circle cx="0" cy="0" r="64" fill="none" stroke="url(#ringGrad)" stroke-width="18" stroke-linecap="round"
-      stroke-dasharray="${ringDash} ${ringCirc}" transform="rotate(-90)"/>
-    <text x="0" y="6" text-anchor="middle" font-family="${fontSans}" font-size="26" font-weight="800" fill="#1d1d1f">${escapeXml(formatPct(report.fatPct))}</text>
+    ${ringDash > 0 ? `<circle cx="0" cy="0" r="64" fill="none" stroke="url(#ringGrad)" stroke-width="18" stroke-linecap="round" stroke-dasharray="${ringDash} ${ringCirc}" transform="rotate(-90)"/>` : ''}
+    <text x="0" y="6" text-anchor="middle" font-family="${fontSans}" font-size="26" font-weight="800" fill="#1d1d1f">${escapeXml(hasData ? formatPct(report.fatPct) : '—')}</text>
     <text x="0" y="25" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" fill="#86868b">${escapeXml(t(lang, 'FAT', '含脂率'))}</text>
   </g>
 
@@ -205,13 +235,13 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
   <!-- Apple Grade Badge Pill -->
   <rect x="${W - pad - 166}" y="${pad + 162}" width="132" height="96" rx="22" fill="${gc.softBg}"/>
   <text x="${W - pad - 100}" y="${pad + 188}" text-anchor="middle" font-family="${fontSans}" font-size="11" font-weight="800" fill="${gc.fg}">${escapeXml(t(lang, 'FAT GRADE', '体脂等级'))}</text>
-  <text x="${W - pad - 100}" y="${pad + 232}" text-anchor="middle" font-family="${fontSans}" font-size="44" font-weight="900" fill="${gc.bg}">${report.grade}</text>
-  <text x="${W - pad - 100}" y="${pad + 250}" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" fill="${gc.fg}">${escapeXml(gradeLabel(report.grade, lang))}</text>
+  <text x="${W - pad - 100}" y="${pad + 232}" text-anchor="middle" font-family="${fontSans}" font-size="44" font-weight="900" fill="${gc.bg}">${escapeXml(gradeText)}</text>
+  <text x="${W - pad - 100}" y="${pad + 250}" text-anchor="middle" font-family="${fontSans}" font-size="10.5" font-weight="700" fill="${gc.fg}">${escapeXml(gradeSubtext)}</text>
 
   <!-- Roast Persona Dark Apple Pill -->
   <rect x="${pad + 30}" y="${pad + 302}" width="${innerW - 60}" height="68" rx="20" fill="#1d1d1f"/>
   <rect x="${pad + 46}" y="${pad + 317}" width="78" height="24" rx="12" fill="${gc.bg}"/>
-  <text x="${pad + 85}" y="${pad + 333}" text-anchor="middle" font-family="${fontMono}" font-size="11" font-weight="800" fill="#ffffff">${escapeXml(report.persona.badge)}</text>
+  <text x="${pad + 85}" y="${pad + 333}" text-anchor="middle" font-family="${fontMono}" font-size="11" font-weight="800" fill="#ffffff">${escapeXml(personaBadge)}</text>
   <text x="${pad + 136}" y="${pad + 335}" font-family="${fontSans}" font-size="17" font-weight="700" fill="#ffffff">${escapeXml(personaTitle)}</text>
   <text x="${pad + 46}" y="${pad + 357}" font-family="${fontSans}" font-size="13.5" fill="#a1a1a6">${escapeXml(personaRoast)}</text>
 
@@ -226,7 +256,7 @@ export function renderNutritionCardSvg(report: AuditReport, lang: Lang): string 
 
   <!-- Callout 1: Most Expensive Single Prompt -->
   <rect x="${pad + 30}" y="784" width="${innerW - 60}" height="82" rx="22" fill="#fff2f2" stroke="#ffd6d6" stroke-width="1.2"/>
-  <text x="${pad + 50}" y="812" font-family="${fontMono}" font-size="11.5" font-weight="800" fill="#ff3b30">${escapeXml(t(lang, 'MOST EXPENSIVE SINGLE MESSAGE', '本期最贵一句废话'))}  ·  ${promptMeta}</text>
+  <text x="${pad + 50}" y="812" font-family="${fontMono}" font-size="11.5" font-weight="800" fill="#ff3b30">${promptHeader}</text>
   <text x="${pad + 50}" y="848" font-family="${fontSans}" font-size="22" font-weight="800" fill="#1d1d1f">${promptQuote}</text>
   <rect x="${W - pad - 150}" y="810" width="102" height="36" rx="18" fill="#ff3b30"/>
   <text x="${W - pad - 99}" y="833" text-anchor="middle" font-family="${fontMono}" font-size="16" font-weight="900" fill="#ffffff">${promptPrice}</text>
@@ -258,7 +288,7 @@ export async function exportNutritionCard(
     return { path: outputPath, format: 'svg' };
   }
 
-  // Render crisp 2x Retina PNG via @resvg/resvg-js (works everywhere, zero headless browser!)
+  // Render crisp 2x Retina PNG via @resvg/resvg-js (optional dep; gracefully falls back to SVG!)
   try {
     const { Resvg } = await import('@resvg/resvg-js');
     const resvg = new Resvg(svg, {

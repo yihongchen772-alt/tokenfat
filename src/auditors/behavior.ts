@@ -24,7 +24,7 @@ function isReadTool(name: string): boolean {
 }
 
 function isEditTool(name: string): boolean {
-  return /^(edit|write|write_file|replace|replace_file_content|multi_edit|str_replace_editor|apply_patch)$/i.test(
+  return /^(edit|edit_file|write|write_file|replace|replace_file_content|multi_replace_file_content|multi_edit|str_replace_editor|apply_patch|notebook_edit|notebookedit)$/i.test(
     name
   );
 }
@@ -46,10 +46,15 @@ export function auditBehaviorWaste(sessions: NormalizedSession[]): BehaviorAudit
     if (session.mode !== 'forensic') continue;
     const totalTurns = session.turns.length;
 
-    // 1. Repeated unmodified file reads inside the same session
+    // 1. Repeated unmodified file reads inside the same session (range-aware so paginated slices are NOT flagged!)
     const fileReadState = new Map<
       string,
-      { readsWithoutEdit: number; redundantTokens: number; redundantCostUsd: number }
+      {
+        seenRanges: Set<string>;
+        redundantReads: number;
+        redundantTokens: number;
+        redundantCostUsd: number;
+      }
     >();
     const editCounts = new Map<string, { count: number; tokens: number; costUsd: number }>();
 
@@ -80,15 +85,19 @@ export function auditBehaviorWaste(sessions: NormalizedSession[]): BehaviorAudit
       }
 
       for (const tc of turn.toolCalls) {
-        // Repeated read tracking
+        // Repeated read tracking (respects paginated line ranges!)
         if (isReadTool(tc.name) && tc.filePath) {
           const state = fileReadState.get(tc.filePath) ?? {
-            readsWithoutEdit: 0,
+            seenRanges: new Set<string>(),
+            redundantReads: 0,
             redundantTokens: 0,
             redundantCostUsd: 0,
           };
-          state.readsWithoutEdit += 1;
-          if (state.readsWithoutEdit >= 2) {
+          const rangeKey = tc.lineRange ?? 'FULL';
+          const isDuplicate = state.seenRanges.has(rangeKey) || state.seenRanges.has('FULL');
+          state.seenRanges.add(rangeKey);
+          if (isDuplicate) {
+            state.redundantReads += 1;
             const tok = Math.max(300, tc.resultTokens);
             const wasted = tok * Math.min(remainingTurns, 8);
             const cost = (wasted / 1_000_000) * pricing.cacheReadPerM;
@@ -98,16 +107,16 @@ export function auditBehaviorWaste(sessions: NormalizedSession[]): BehaviorAudit
           fileReadState.set(tc.filePath, state);
         }
 
-        // Edit tracking (resets unmodified read counter, tracks edit thrashing)
+        // Edit tracking (resets unmodified read cache, tracks genuine edit thrashing >=6 edits)
         if (isEditTool(tc.name) && tc.filePath) {
           const prevRead = fileReadState.get(tc.filePath);
-          if (prevRead) prevRead.readsWithoutEdit = 0;
+          if (prevRead) prevRead.seenRanges.clear();
 
           const ec = editCounts.get(tc.filePath) ?? { count: 0, tokens: 0, costUsd: 0 };
           ec.count += 1;
-          if (ec.count >= 4) {
-            ec.tokens += turn.usage.outputTokens + Math.round(turn.contextWindowUsed * 0.15);
-            ec.costUsd += turn.costUsd * 0.45;
+          if (ec.count >= 5) {
+            ec.tokens += turn.usage.outputTokens + Math.round(turn.contextWindowUsed * 0.12);
+            ec.costUsd += turn.costUsd * 0.35;
           }
           editCounts.set(tc.filePath, ec);
         }
@@ -178,13 +187,13 @@ export function auditBehaviorWaste(sessions: NormalizedSession[]): BehaviorAudit
     }
 
     for (const [fp, st] of fileReadState.entries()) {
-      if (st.readsWithoutEdit >= 2 && st.redundantCostUsd >= 0.002) {
+      if (st.redundantReads >= 1 && st.redundantCostUsd >= 0.002) {
         repeatedReads.push({
           agent: session.agent,
           sessionId: session.id,
           projectName: session.projectName,
           filePath: truncate(fp, 58),
-          readCount: st.readsWithoutEdit,
+          readCount: st.redundantReads + 1,
           wastedTokens: st.redundantTokens,
           wastedCostUsd: st.redundantCostUsd,
         });
@@ -194,7 +203,7 @@ export function auditBehaviorWaste(sessions: NormalizedSession[]): BehaviorAudit
     }
 
     for (const [fp, ec] of editCounts.entries()) {
-      if (ec.count >= 5 && ec.costUsd >= 0.01) {
+      if (ec.count >= 6 && ec.costUsd >= 0.01) {
         thrashing.push({
           agent: session.agent,
           sessionId: session.id,

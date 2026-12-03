@@ -1,28 +1,43 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveStableNodeBin, safeReadJsonObject } from '../utils/paths.js';
+import { formatNodeHookCommand } from './guard-hook.js';
 
 /**
  * Pure predicate deciding whether a shell command is a safe, known-verbose command
  * eligible for automatic output dieting (preserving exact exit code + saving full log to /tmp).
  *
- * Strict safety rules: NEVER rewrites pipelines, redirects, heredocs, multiline scripts,
- * shell chains (except a single leading `cd <dir> &&`), or commands already using head/tail/wc/grep/rg/awk/jq.
+ * Strict safety rules:
+ * - NEVER rewrites pipes, redirects, heredocs, command substitutions, semicolons, ORs, or backgrounding.
+ * - NEVER intercepts streaming/follow/watch/interactive flags (-f, --follow, -w, --watch, --ui, -it).
+ * - NEVER intercepts `git diff` (diff truncation hurts code review!) or `npm/pnpm/yarn/bun install`.
+ * - Preserves leading `cd <dir> &&` OUTSIDE the wrapper so persistent shells keep their updated cwd!
  */
-export function shouldAutoDietCommand(rawCommand: string): boolean {
+export function splitLeadingCd(rawCommand: string): { cdPrefix: string; core: string } | null {
   const cmd = rawCommand.trim();
-  if (!cmd || cmd.length > 400) return false;
-  if (cmd.includes('\n') || cmd.includes('\r')) return false;
-  if (/^!|TOKENFAT_RAW=1|trim-exec\.mjs/.test(cmd)) return false;
+  if (!cmd || cmd.length > 400) return null;
+  if (cmd.includes('\n') || cmd.includes('\r')) return null;
+  if (/^!|TOKENFAT_RAW=1|TOKENFAT_NO_TRIM=1|trim-exec\.mjs/.test(cmd)) return null;
   // Never touch pipes, redirects, heredocs, command substitutions, semicolons, ORs, or single-& backgrounding
-  if (/[|><;`]|\$\(|(?<!&)&(?!&)|\|\|/.test(cmd)) return false;
+  if (/[|><;`]|\$\(|(?<!&)&(?!&)|\|\|/.test(cmd)) return null;
 
-  // Allow at most ONE leading `cd <dir> && <core>`
-  let core = cmd;
   const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 2) return false;
+  if (parts.length > 2) return null;
   if (parts.length === 2) {
-    if (!/^cd\s+/.test(parts[0])) return false;
-    core = parts[1];
+    if (!/^cd\s+/.test(parts[0])) return null;
+    return { cdPrefix: parts[0], core: parts[1] };
+  }
+  return { cdPrefix: '', core: cmd };
+}
+
+export function shouldAutoDietCommand(rawCommand: string): boolean {
+  const split = splitLeadingCd(rawCommand);
+  if (!split) return false;
+  const { core } = split;
+
+  // Never intercept follow / watch / interactive / TTY / UI commands that stream indefinitely!
+  if (/(?:^|\s)(?:-f|--follow|-w|--watch|--ui|--interactive|-it|-ti)(?:\s|$)/i.test(core)) {
+    return false;
   }
 
   // Already compact flags -> leave untouched
@@ -30,13 +45,13 @@ export function shouldAutoDietCommand(rawCommand: string): boolean {
     return false;
   }
 
-  // Known verbose test / build / diff / directory / log commands
-  return /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|build|lint|typecheck)|build|install)|(?:npx\s+)?(?:vitest|jest|tsc|eslint|webpack|vite\s+build|next\s+build)|pytest|python3?\s+-m\s+(?:pytest|unittest)|cargo\s+(?:test|build|clippy|check)|go\s+(?:test|build)|mvn\s+(?:test|package|compile)|\.?\/?gradlew?\s+(?:test|build)|git\s+(?:diff|log)|find\s+|tree\b|ls\s+-[a-zA-Z]*R|docker\s+logs|kubectl\s+logs)\b/.test(
+  // Known verbose non-streaming test / build / lint / log / tree commands (deliberately excludes `git diff` & `* install`!)
+  return /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|build|lint|typecheck)|build)|(?:npx\s+)?(?:vitest|jest|tsc|eslint|webpack|vite\s+build|next\s+build)|pytest|python3?\s+-m\s+(?:pytest|unittest)|cargo\s+(?:test|build|clippy|check)|go\s+(?:test|build)|mvn\s+(?:test|package|compile)|\.?\/?gradlew?\s+(?:test|build)|git\s+log|find\s+|tree\b|ls\s+-[a-zA-Z]*R|docker\s+logs|kubectl\s+logs)\b/.test(
     core
   );
 }
 
-const NOISE_FILE_REGEX = /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
+const NOISE_FILE_REGEX = /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
 
 export function isNoiseLockOrBundleFile(filePath: string): boolean {
   return NOISE_FILE_REGEX.test(filePath.trim());
@@ -44,7 +59,7 @@ export function isNoiseLockOrBundleFile(filePath: string): boolean {
 
 /**
  * Generates ~/.tokenfat/trim-exec.mjs:
- * Runs the exact base64-encoded shell command, preserves its EXACT exit code,
+ * Runs the exact base64-encoded shell command in the user's shell, preserves its EXACT exit code,
  * passes small outputs through 100% verbatim, and smart-trims giant outputs (>80 lines or >6000 chars)
  * while saving the full raw log to /tmp/tokenfat-logs/ and recording live token savings.
  */
@@ -69,19 +84,32 @@ if (idx === -1 || !process.argv[idx + 1]) {
 
 const cmd = Buffer.from(process.argv[idx + 1], 'base64').toString('utf8');
 const isWin = process.platform === 'win32';
-const res = spawnSync(isWin ? 'cmd' : '/bin/sh', isWin ? ['/c', cmd] : ['-c', cmd], {
+const posixShell =
+  !isWin && process.env.SHELL && /(?:bash|zsh|sh)$/i.test(process.env.SHELL) && fs.existsSync(process.env.SHELL)
+    ? process.env.SHELL
+    : '/bin/sh';
+
+const res = spawnSync(cmd, {
+  shell: isWin ? true : posixShell,
   encoding: 'utf8',
   maxBuffer: 32 * 1024 * 1024,
   env: process.env,
 });
 
-const combined = (res.stdout || '') + (res.stderr || '');
+if (res.error && res.error.code === 'ENOBUFS') {
+  process.stderr.write('[tokenfat auto-diet] Command output exceeded 32MB buffer; re-run with TOKENFAT_RAW=1 or redirect output to a file.\\n');
+  process.exit(typeof res.status === 'number' ? res.status : 1);
+}
+
+const stdoutStr = res.stdout || '';
+const stderrStr = res.stderr || '';
+const combined = stdoutStr && stderrStr ? stdoutStr + (stdoutStr.endsWith('\\n') ? '' : '\\n') + stderrStr : stdoutStr + stderrStr;
 const exitCode = typeof res.status === 'number' ? res.status : 1;
 const lines = combined.split('\\n');
 
-if (lines.length <= MAX_LINES && combined.length <= MAX_CHARS) {
-  if (res.stdout) process.stdout.write(res.stdout);
-  if (res.stderr) process.stderr.write(res.stderr);
+if (process.env.TOKENFAT_RAW === '1' || process.env.TOKENFAT_NO_TRIM === '1' || (lines.length <= MAX_LINES && combined.length <= MAX_CHARS)) {
+  if (stdoutStr) process.stdout.write(stdoutStr);
+  if (stderrStr) process.stderr.write(stderrStr);
   process.exit(exitCode);
 }
 
@@ -94,27 +122,38 @@ try {
   fs.writeFileSync(logPath, combined, 'utf8');
 } catch {}
 
-// Smart digest: top 15 lines + unique error/fail lines (up to 25) + last 45 lines
+// Smart digest: top 15 lines + unique error/fail lines (+1 context line each, up to 30 lines) + last 45 lines
 const head = lines.slice(0, 15);
 const middle = lines.slice(15, Math.max(15, lines.length - 45));
 const tail = lines.slice(Math.max(15, lines.length - 45));
 
+// Fixed regex: matches npm ERR!, TS2322:, Error, FAIL, Exception, Traceback, panic, fatal, assert cleanly!
+const ERR_REGEX = /(?:\\b(?:error|fail|failed|exception|traceback|panic|fatal|assert)\\b|\\bTS\\d{4}:|\\bERR!)/i;
 const errorLines = [];
 const seenErr = new Set();
-for (const l of middle) {
-  if (/\\b(error|fail|failed|exception|traceback|panic|fatal|assert|ts\\d{4}:|err!)\\b/i.test(l)) {
+for (let i = 0; i < middle.length; i++) {
+  const l = middle[i];
+  if (ERR_REGEX.test(l)) {
     const k = l.trim().slice(0, 100);
     if (k && !seenErr.has(k)) {
       seenErr.add(k);
       errorLines.push(l);
-      if (errorLines.length >= 25) break;
+      // Keep 1 trailing context line (often holds expected/actual or file:line)
+      if (i + 1 < middle.length && middle[i + 1].trim() && errorLines.length < 30) {
+        const nextK = middle[i + 1].trim().slice(0, 100);
+        if (!seenErr.has(nextK)) {
+          seenErr.add(nextK);
+          errorLines.push(middle[i + 1]);
+        }
+      }
+      if (errorLines.length >= 30) break;
     }
   }
 }
 
 const parts = [...head];
 if (errorLines.length > 0) {
-  parts.push(\`... [tokenfat: showing \${errorLines.length} key error/fail lines from \${middle.length} omitted middle lines] ...\`);
+  parts.push(\`... [tokenfat: showing \${errorLines.length} key error/context lines from \${middle.length} omitted middle lines] ...\`);
   parts.push(...errorLines);
 } else if (middle.length > 0) {
   parts.push(\`... [tokenfat: omitted \${middle.length} middle lines] ...\`);
@@ -157,25 +196,49 @@ process.exit(exitCode);
 
 function buildSharedMatcherInlineCode(): string {
   return `
-const NOISE_FILE_REGEX = /(?:^|[/\\\\])(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock|poetry\\.lock|composer\\.lock|.*\\.min\\.(?:js|css)|.*\\.js\\.map|.*\\.css\\.map)$/i;
-const BINARY_MEDIA_REGEX = /\\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|pdf|mp4|mov|webm|mp3|wav|m4a|zip|tar|gz|dmg|woff2?|ttf|otf|sqlite3?|db)$/i;
+const NOISE_FILE_REGEX = /(?:^|[/\\\\])(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock|poetry\\.lock|composer\\.lock|Gemfile\\.lock|.*\\.min\\.(?:js|css)|.*\\.js\\.map|.*\\.css\\.map)$/i;
+const BINARY_MEDIA_REGEX = /\\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|svg|avif|heic|pdf|mp4|mov|webm|mp3|wav|m4a|zip|tar|gz|bz2|xz|7z|rar|dmg|iso|woff2?|ttf|otf|sqlite3?|db|docx?|xlsx?|pptx?|parquet|wasm|exe|dll|so|dylib|jar|pyc|class)$/i;
 const HUGE_FILE_BYTES = 250 * 1024;
 
-function shouldAutoDietCommand(rawCommand) {
+function splitLeadingCd(rawCommand) {
   const cmd = String(rawCommand || '').trim();
-  if (!cmd || cmd.length > 400) return false;
-  if (cmd.includes('\\n') || cmd.includes('\\r')) return false;
-  if (/^!|TOKENFAT_RAW=1|trim-exec\\.mjs/.test(cmd)) return false;
-  if (/[|><;\`]|\\$\\(|(?<!&)&(?!&)|\\|\\|/.test(cmd)) return false;
-  let core = cmd;
+  if (!cmd || cmd.length > 400) return null;
+  if (cmd.includes('\\n') || cmd.includes('\\r')) return null;
+  if (/^!|TOKENFAT_RAW=1|TOKENFAT_NO_TRIM=1|trim-exec\\.mjs/.test(cmd)) return null;
+  if (/[|><;\`]|\\$\\(|(?<!&)&(?!&)|\\|\\|/.test(cmd)) return null;
   const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 2) return false;
+  if (parts.length > 2) return null;
   if (parts.length === 2) {
-    if (!/^cd\\s+/.test(parts[0])) return false;
-    core = parts[1];
+    if (!/^cd\\s+/.test(parts[0])) return null;
+    return { cdPrefix: parts[0], core: parts[1] };
   }
+  return { cdPrefix: '', core: cmd };
+}
+
+function shouldAutoDietCommand(rawCommand) {
+  const split = splitLeadingCd(rawCommand);
+  if (!split) return false;
+  const core = split.core;
+  if (/(?:^|\\s)(?:-f|--follow|-w|--watch|--ui|--interactive|-it|-ti)(?:\\s|$)/i.test(core)) return false;
   if (/--stat\\b|--name-only\\b|--oneline\\b|--short\\b|--porcelain\\b|-n\\s*\\d+/.test(core)) return false;
-  return /^(?:(?:npm|pnpm|yarn|bun)\\s+(?:test|run\\s+(?:test|build|lint|typecheck)|build|install)|(?:npx\\s+)?(?:vitest|jest|tsc|eslint|webpack|vite\\s+build|next\\s+build)|pytest|python3?\\s+-m\\s+(?:pytest|unittest)|cargo\\s+(?:test|build|clippy|check)|go\\s+(?:test|build)|mvn\\s+(?:test|package|compile)|\\.?\\/?gradlew?\\s+(?:test|build)|git\\s+(?:diff|log)|find\\s+|tree\\b|ls\\s+-[a-zA-Z]*R|docker\\s+logs|kubectl\\s+logs)\\b/.test(core);
+  return /^(?:(?:npm|pnpm|yarn|bun)\\s+(?:test|run\\s+(?:test|build|lint|typecheck)|build)|(?:npx\\s+)?(?:vitest|jest|tsc|eslint|webpack|vite\\s+build|next\\s+build)|pytest|python3?\\s+-m\\s+(?:pytest|unittest)|cargo\\s+(?:test|build|clippy|check)|go\\s+(?:test|build)|mvn\\s+(?:test|package|compile)|\\.?\\/?gradlew?\\s+(?:test|build)|git\\s+log|find\\s+|tree\\b|ls\\s+-[a-zA-Z]*R|docker\\s+logs|kubectl\\s+logs)\\b/.test(core);
+}
+
+function buildWrappedCommand(nodeBin, trimExec, rawCommand) {
+  const split = splitLeadingCd(rawCommand);
+  if (!split) return null;
+  const b64 = Buffer.from(split.core, 'utf8').toString('base64');
+  const n = process.platform === 'win32' ? nodeBin.replace(/\\\\/g, '/') : nodeBin;
+  const t = process.platform === 'win32' ? trimExec.replace(/\\\\/g, '/') : trimExec;
+  const runner = \`"\${n}" "\${t}" --b64 \${b64}\`;
+  // Keep leading \`cd <dir> &&\` outside the subshell so persistent shells preserve their cwd!
+  return split.cdPrefix ? \`\${split.cdPrefix} && \${runner}\` : runner;
+}
+
+function resolveEventPath(fp, eventCwd) {
+  if (!fp) return fp;
+  if (path.isAbsolute(fp)) return fp;
+  return eventCwd ? path.resolve(eventCwd, fp) : path.resolve(fp);
 }
 `;
 }
@@ -184,9 +247,14 @@ function shouldAutoDietCommand(rawCommand) {
  * Generates ~/.tokenfat/claude-tool-diet.mjs (Claude Code PreToolUse hook for Bash + Read).
  * IMPORTANT: Omits `permissionDecision` on `updatedInput` so default permission checks work cleanly.
  */
-export function buildClaudeToolDietHookScript(homeDir: string, nodeExecPath: string): string {
+export function buildClaudeToolDietHookScript(
+  homeDir: string,
+  nodeExecPath: string,
+  opts?: { enableShellRewrite?: boolean }
+): string {
   const trimExecPath = path.join(homeDir, '.tokenfat', 'trim-exec.mjs');
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
+  const enableShellRewrite = opts?.enableShellRewrite !== false;
   return `#!/usr/bin/env node
 // Installed by tokenfat --cure (Claude Code PreToolUse Auto-Diet for Bash & Read)
 import fs from 'node:fs';
@@ -195,6 +263,7 @@ import path from 'node:path';
 const TRIM_EXEC = ${JSON.stringify(trimExecPath)};
 const NODE_BIN = ${JSON.stringify(nodeExecPath)};
 const SAVINGS_FILE = ${JSON.stringify(savingsPath)};
+const ENABLE_SHELL_REWRITE = ${JSON.stringify(enableShellRewrite)};
 ${buildSharedMatcherInlineCode()}
 
 function logSaving(kind, target, savedTokens) {
@@ -211,34 +280,37 @@ try { event = JSON.parse(raw || '{}'); } catch { process.exit(0); }
 
 const toolName = String(event.tool_name || '');
 const toolInput = (event.tool_input && typeof event.tool_input === 'object') ? event.tool_input : {};
+const eventCwd = typeof event.cwd === 'string' ? event.cwd : '';
 
-if (toolName === 'Bash' && typeof toolInput.command === 'string') {
+if (ENABLE_SHELL_REWRITE && toolName === 'Bash' && typeof toolInput.command === 'string') {
   if (shouldAutoDietCommand(toolInput.command)) {
-    const b64 = Buffer.from(toolInput.command, 'utf8').toString('base64');
-    const wrapped = \`"\${NODE_BIN}" "\${TRIM_EXEC}" --b64 \${b64}\`;
-    process.stdout.write(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        updatedInput: { ...toolInput, command: wrapped }
-      }
-    }));
+    const wrapped = buildWrappedCommand(NODE_BIN, TRIM_EXEC, toolInput.command);
+    if (wrapped) {
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ...toolInput, command: wrapped }
+        }
+      }));
+    }
   }
   process.exit(0);
 }
 
 if (toolName === 'Read' && typeof toolInput.file_path === 'string') {
-  const fp = toolInput.file_path;
-  const hasLimit = typeof toolInput.limit === 'number' && toolInput.limit > 0 && toolInput.limit <= 400;
+  const fp = resolveEventPath(toolInput.file_path, eventCwd);
+  // Respect ANY explicit positive limit set by the agent (never shrink explicit ranges!)
+  const hasExplicitLimit = typeof toolInput.limit === 'number' && toolInput.limit > 0;
 
-  if (NOISE_FILE_REGEX.test(fp) && !hasLimit) {
+  if (NOISE_FILE_REGEX.test(fp) && !hasExplicitLimit) {
     let kb = 0;
     try { kb = Math.round(fs.statSync(fp).size / 1024); } catch {}
     logSaving('noise-file-block', fp, Math.max(2000, Math.round((kb * 1024) / 3.8)));
-    process.stderr.write(\`[tokenfat auto-diet] Blocked full read of lockfile/bundle \${path.basename(fp)} (\${kb} KB). Use Grep or pass an explicit small limit.\\n\`);
+    process.stderr.write(\`[tokenfat auto-diet] Blocked full read of lockfile/bundle \${path.basename(fp)} (\${kb} KB). Use Grep or pass an explicit offset/limit.\\n\`);
     process.exit(2);
   }
 
-  if (!hasLimit && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
+  if (!hasExplicitLimit && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
     try {
       const st = fs.statSync(fp);
       if (st.isFile() && st.size > HUGE_FILE_BYTES) {
@@ -264,9 +336,14 @@ process.exit(0);
  * Generates ~/.tokenfat/agy-tool-diet.mjs (Antigravity PreToolUse hook for run_command + read_file).
  * Uses Antigravity's official `overwrite` contract with `decision: "ask"` (respects Always Allow cache!).
  */
-export function buildAntigravityToolDietHookScript(homeDir: string, nodeExecPath: string): string {
+export function buildAntigravityToolDietHookScript(
+  homeDir: string,
+  nodeExecPath: string,
+  opts?: { enableShellRewrite?: boolean }
+): string {
   const trimExecPath = path.join(homeDir, '.tokenfat', 'trim-exec.mjs');
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
+  const enableShellRewrite = opts?.enableShellRewrite !== false;
   return `#!/usr/bin/env node
 // Installed by tokenfat --cure (Antigravity PreToolUse Auto-Diet for run_command & read_file)
 import fs from 'node:fs';
@@ -275,6 +352,7 @@ import path from 'node:path';
 const TRIM_EXEC = ${JSON.stringify(trimExecPath)};
 const NODE_BIN = ${JSON.stringify(nodeExecPath)};
 const SAVINGS_FILE = ${JSON.stringify(savingsPath)};
+const ENABLE_SHELL_REWRITE = ${JSON.stringify(enableShellRewrite)};
 ${buildSharedMatcherInlineCode()}
 
 function logSaving(kind, target, savedTokens) {
@@ -292,26 +370,29 @@ try { event = JSON.parse(raw || '{}'); } catch { process.stdout.write(JSON.strin
 const tc = event.toolCall || {};
 const name = String(tc.name || '');
 const args = (tc.args && typeof tc.args === 'object') ? tc.args : {};
+const eventCwd = typeof event.cwd === 'string' ? event.cwd : '';
 
-if (name === 'run_command' && typeof args.CommandLine === 'string') {
+if (ENABLE_SHELL_REWRITE && name === 'run_command' && typeof args.CommandLine === 'string') {
   if (shouldAutoDietCommand(args.CommandLine)) {
-    const b64 = Buffer.from(args.CommandLine, 'utf8').toString('base64');
-    const wrapped = \`"\${NODE_BIN}" "\${TRIM_EXEC}" --b64 \${b64}\`;
-    process.stdout.write(JSON.stringify({
-      decision: 'ask',
-      overwrite: { CommandLine: wrapped }
-    }));
-    process.exit(0);
+    const wrapped = buildWrappedCommand(NODE_BIN, TRIM_EXEC, args.CommandLine);
+    if (wrapped) {
+      process.stdout.write(JSON.stringify({
+        decision: 'ask',
+        overwrite: { CommandLine: wrapped }
+      }));
+      process.exit(0);
+    }
   }
   process.stdout.write(JSON.stringify({ decision: 'ask' }));
   process.exit(0);
 }
 
 if (name === 'read_file' && typeof args.Path === 'string') {
-  const fp = args.Path;
-  const hasBoundedRange = typeof args.EndLine === 'number' && args.EndLine > 0 && (args.EndLine - (Number(args.StartLine) || 1)) <= 400;
+  const fp = resolveEventPath(args.Path, eventCwd);
+  // Respect ANY explicit EndLine set by the agent
+  const hasExplicitRange = typeof args.EndLine === 'number' && args.EndLine > 0;
 
-  if (NOISE_FILE_REGEX.test(fp) && !hasBoundedRange) {
+  if (NOISE_FILE_REGEX.test(fp) && !hasExplicitRange) {
     let kb = 0;
     try { kb = Math.round(fs.statSync(fp).size / 1024); } catch {}
     logSaving('noise-file-block', fp, Math.max(2000, Math.round((kb * 1024) / 3.8)));
@@ -322,15 +403,16 @@ if (name === 'read_file' && typeof args.Path === 'string') {
     process.exit(0);
   }
 
-  if (!hasBoundedRange && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
+  if (!hasExplicitRange && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
     try {
       const st = fs.statSync(fp);
       if (st.isFile() && st.size > HUGE_FILE_BYTES) {
         const estSaved = Math.max(5000, Math.round((st.size - 16000) / 3.8));
         logSaving('huge-file-cap', fp, estSaved);
+        const startLine = Number(args.StartLine) || 1;
         process.stdout.write(JSON.stringify({
           decision: 'ask',
-          overwrite: { StartLine: Number(args.StartLine) || 1, EndLine: (Number(args.StartLine) || 1) + 199 }
+          overwrite: { StartLine: startLine, EndLine: startLine + 199 }
         }));
         process.exit(0);
       }
@@ -343,67 +425,74 @@ process.exit(0);
 `;
 }
 
-const CLAUDE_TOOL_MARKER = 'tokenfat/claude-tool-diet.mjs';
+// OS-agnostic marker (matches both POSIX `/` and Windows `\\` paths!)
+const CLAUDE_TOOL_MARKER = 'claude-tool-diet.mjs';
 
-export function installToolDietHooks(homeDir: string): {
+export function installToolDietHooks(
+  homeDir: string,
+  opts?: { enableShellRewrite?: boolean; onlyIfClaudeExists?: boolean }
+): {
   trimExecPath: string;
   claudeToolHookPath: string;
   agyToolHookPath: string;
   claudeSettingsUpdated: boolean;
+  skippedReason?: string;
 } {
   const tokenfatDir = path.join(homeDir, '.tokenfat');
   fs.mkdirSync(tokenfatDir, { recursive: true });
 
+  const nodeBin = resolveStableNodeBin();
   const trimExecPath = path.join(tokenfatDir, 'trim-exec.mjs');
   const claudeToolHookPath = path.join(tokenfatDir, 'claude-tool-diet.mjs');
   const agyToolHookPath = path.join(tokenfatDir, 'agy-tool-diet.mjs');
 
   fs.writeFileSync(trimExecPath, buildTrimExecScript(homeDir), { encoding: 'utf8', mode: 0o755 });
-  fs.writeFileSync(claudeToolHookPath, buildClaudeToolDietHookScript(homeDir, process.execPath), {
-    encoding: 'utf8',
-    mode: 0o755,
-  });
-  fs.writeFileSync(agyToolHookPath, buildAntigravityToolDietHookScript(homeDir, process.execPath), {
-    encoding: 'utf8',
-    mode: 0o755,
-  });
+  fs.writeFileSync(
+    claudeToolHookPath,
+    buildClaudeToolDietHookScript(homeDir, nodeBin, { enableShellRewrite: opts?.enableShellRewrite }),
+    { encoding: 'utf8', mode: 0o755 }
+  );
+  fs.writeFileSync(
+    agyToolHookPath,
+    buildAntigravityToolDietHookScript(homeDir, nodeBin, { enableShellRewrite: opts?.enableShellRewrite }),
+    { encoding: 'utf8', mode: 0o755 }
+  );
 
-  // Register PreToolUse in ~/.claude/settings.json
+  // Register PreToolUse in ~/.claude/settings.json ONLY if ~/.claude exists
   const claudeSettingsPath = path.join(homeDir, '.claude', 'settings.json');
   let claudeSettingsUpdated = false;
+  let skippedReason: string | undefined;
   if (fs.existsSync(path.dirname(claudeSettingsPath))) {
-    let settings: Record<string, unknown> = {};
-    if (fs.existsSync(claudeSettingsPath)) {
-      try {
-        settings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8')) as Record<string, unknown>;
-      } catch {
-        settings = {};
-      }
+    const parsed = safeReadJsonObject(claudeSettingsPath);
+    if (!parsed.ok) {
+      skippedReason = `Skipped updating ${claudeSettingsPath} to preserve existing file: ${parsed.error}`;
+    } else {
+      const settings = parsed.data;
+      const hooks = (settings.hooks && typeof settings.hooks === 'object'
+        ? { ...(settings.hooks as Record<string, unknown>) }
+        : {}) as Record<string, unknown>;
+      const existingPre = Array.isArray(hooks.PreToolUse)
+        ? [...(hooks.PreToolUse as Array<Record<string, unknown>>)]
+        : [];
+      const filtered = existingPre.filter((e) => !JSON.stringify(e).includes(CLAUDE_TOOL_MARKER));
+      filtered.push({
+        matcher: opts?.enableShellRewrite === false ? 'Read' : 'Bash|Read',
+        hooks: [
+          {
+            type: 'command',
+            command: formatNodeHookCommand(nodeBin, claudeToolHookPath),
+            timeout: 5,
+          },
+        ],
+      });
+      hooks.PreToolUse = filtered;
+      settings.hooks = hooks;
+      fs.writeFileSync(claudeSettingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+      claudeSettingsUpdated = true;
     }
-    const hooks = (settings.hooks && typeof settings.hooks === 'object'
-      ? { ...(settings.hooks as Record<string, unknown>) }
-      : {}) as Record<string, unknown>;
-    const existingPre = Array.isArray(hooks.PreToolUse)
-      ? [...(hooks.PreToolUse as Array<Record<string, unknown>>)]
-      : [];
-    const filtered = existingPre.filter((e) => !JSON.stringify(e).includes(CLAUDE_TOOL_MARKER));
-    filtered.push({
-      matcher: 'Bash|Read',
-      hooks: [
-        {
-          type: 'command',
-          command: `"${process.execPath}" "${claudeToolHookPath}"`,
-          timeout: 5,
-        },
-      ],
-    });
-    hooks.PreToolUse = filtered;
-    settings.hooks = hooks;
-    fs.writeFileSync(claudeSettingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-    claudeSettingsUpdated = true;
   }
 
-  return { trimExecPath, claudeToolHookPath, agyToolHookPath, claudeSettingsUpdated };
+  return { trimExecPath, claudeToolHookPath, agyToolHookPath, claudeSettingsUpdated, skippedReason };
 }
 
 export function uninstallToolDietHooks(homeDir: string): string[] {
@@ -418,8 +507,9 @@ export function uninstallToolDietHooks(homeDir: string): string[] {
 
   const claudeSettingsPath = path.join(homeDir, '.claude', 'settings.json');
   if (fs.existsSync(claudeSettingsPath)) {
-    try {
-      const settings = JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf8')) as Record<string, unknown>;
+    const parsed = safeReadJsonObject(claudeSettingsPath);
+    if (parsed.ok) {
+      const settings = parsed.data;
       const hooks = settings.hooks as Record<string, unknown> | undefined;
       if (hooks && Array.isArray(hooks.PreToolUse)) {
         const before = hooks.PreToolUse.length;
@@ -427,12 +517,11 @@ export function uninstallToolDietHooks(homeDir: string): string[] {
         if (after.length !== before) {
           hooks.PreToolUse = after;
           if (after.length === 0) delete hooks.PreToolUse;
+          if (Object.keys(hooks).length === 0) delete settings.hooks;
           fs.writeFileSync(claudeSettingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
           removed.push(`${claudeSettingsPath} (PreToolUse)`);
         }
       }
-    } catch {
-      // ignore
     }
   }
 

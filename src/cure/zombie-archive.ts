@@ -31,6 +31,20 @@ function writeManifest(homeDir: string, entries: ArchiveEntry[]): void {
   fs.writeFileSync(p, JSON.stringify(entries, null, 2) + '\n', 'utf8');
 }
 
+function moveDirSafe(src: string, dest: string): void {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      fs.cpSync(src, dest, { recursive: true });
+      fs.rmSync(src, { recursive: true, force: true });
+    } else {
+      throw err;
+    }
+  }
+}
+
 /**
  * Safely moves 0-call zombie skills out of active skill directories into ~/.tokenfat/archived-skills/.
  * 100% lossless & reversible via restoreArchivedSkills().
@@ -43,11 +57,17 @@ export function archiveZombieSkills(
   const manifest = readManifest(homeDir);
   const archived: ArchiveEntry[] = [];
   const skipped: string[] = [];
+  const normalizedHome = path.resolve(homeDir) + path.sep;
 
   for (const z of skillZombies) {
     // z.sourcePath points to .../<skillName>/SKILL.md
-    const skillDir = path.dirname(z.sourcePath);
-    if (!fs.existsSync(skillDir) || !skillDir.startsWith(homeDir)) {
+    const skillDir = path.resolve(path.dirname(z.sourcePath));
+    // Guard: must be inside homeDir, must exist, and must NEVER be the parent `skills` root folder!
+    if (
+      !fs.existsSync(skillDir) ||
+      !skillDir.startsWith(normalizedHome) ||
+      path.basename(skillDir).toLowerCase() === 'skills'
+    ) {
       skipped.push(z.name);
       continue;
     }
@@ -58,8 +78,7 @@ export function archiveZombieSkills(
       continue;
     }
 
-    fs.mkdirSync(path.dirname(destDir), { recursive: true });
-    fs.renameSync(skillDir, destDir);
+    moveDirSafe(skillDir, destDir);
 
     const entry: ArchiveEntry = {
       agent: z.agent,
@@ -95,8 +114,7 @@ export function restoreArchivedSkills(homeDir: string): { restored: ArchiveEntry
       remaining.push(entry);
       continue;
     }
-    fs.mkdirSync(path.dirname(entry.originalDir), { recursive: true });
-    fs.renameSync(entry.archivedDir, entry.originalDir);
+    moveDirSafe(entry.archivedDir, entry.originalDir);
     restored.push(entry);
   }
 

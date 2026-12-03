@@ -9,7 +9,7 @@ import type {
 import { addUsage, calculateUsageCost, emptyUsage } from '../pricing.js';
 import { estimateMcpSchemaTokens, estimateTokens } from '../utils/tokens.js';
 import {
-  getAntigravityBrainDir,
+  getAntigravityBrainDirs,
   getAntigravityConfigDir,
   safeReadText,
   safeStat,
@@ -124,17 +124,42 @@ export function parseAntigravityTranscriptContent(
               ? args.command
               : undefined;
 
-        if (filePath && projectName.startsWith('agy:') && filePath.startsWith('/')) {
-          const parts = filePath.split('/').filter(Boolean);
-          if (parts.length >= 3) projectName = parts[2];
+        if (filePath && projectName.startsWith('agy:')) {
+          const normalized = filePath.replace(/\\/g, '/');
+          const parts = normalized.split('/').filter(Boolean);
+          // Skip home/system prefixes (/Users/<user>/..., /home/<user>/..., C:/Users/<user>/...)
+          const skipRoots = new Set(['users', 'home', 'var', 'tmp', 'private', 'etc', 'opt']);
+          let idx = 0;
+          if (/^[a-z]:$/i.test(parts[0] ?? '')) idx = 1;
+          if (skipRoots.has((parts[idx] ?? '').toLowerCase())) idx += 2;
+          const candidate = parts[idx];
+          if (candidate && !candidate.startsWith('.') && candidate.toLowerCase() !== 'library') {
+            projectName = candidate;
+          }
         }
 
-        const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(name);
+        let mcpServer: string | undefined;
+        if (name === 'call_mcp_tool') {
+          const srv = args.ServerName ?? args.serverName ?? args.server_name;
+          if (typeof srv === 'string' && srv.trim()) mcpServer = srv.trim();
+        } else {
+          const mcpMatch = /^mcp__(.+?)__/i.exec(name);
+          if (mcpMatch) mcpServer = mcpMatch[1];
+        }
+        const startLine = typeof args.StartLine === 'number' ? args.StartLine : undefined;
+        const endLine = typeof args.EndLine === 'number' ? args.EndLine : undefined;
+        const lineRange =
+          startLine !== undefined || endLine !== undefined
+            ? `${startLine ?? 1}-${endLine ?? 'end'}`
+            : undefined;
+        const skillMatch = filePath ? /[/\\]skills[/\\]([^/\\]+)[/\\]SKILL\.md$/i.exec(filePath) : null;
         toolCalls.push({
           id: `agy-${i}-${k}`,
           name,
-          mcpServer: mcpMatch ? mcpMatch[1] : undefined,
+          mcpServer,
+          skillName: skillMatch ? skillMatch[1] : undefined,
           filePath,
+          lineRange,
           command,
           resultChars: resultText.length,
           resultTokens: estimateTokens(resultText),
@@ -187,37 +212,41 @@ export function scanAntigravitySessions(
   cutoffMs: number,
   projectFilter?: string
 ): NormalizedSession[] {
-  const brainDir = getAntigravityBrainDir(homeDir);
-  if (!fs.existsSync(brainDir)) return [];
-
-  let convDirs: fs.Dirent[];
-  try {
-    convDirs = fs.readdirSync(brainDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
   const sessions: NormalizedSession[] = [];
-  for (const d of convDirs) {
-    if (!d.isDirectory()) continue;
-    const transcriptPath = path.join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
-    const st = safeStat(transcriptPath);
-    if (!st || st.mtimeMs < cutoffMs || st.size > 40_000_000) continue;
+  const seenIds = new Set<string>();
 
-    let text: string;
+  for (const brainDir of getAntigravityBrainDirs(homeDir)) {
+    if (!fs.existsSync(brainDir)) continue;
+
+    let convDirs: fs.Dirent[];
     try {
-      text = fs.readFileSync(transcriptPath, 'utf8');
+      convDirs = fs.readdirSync(brainDir, { withFileTypes: true });
     } catch {
       continue;
     }
 
-    const session = parseAntigravityTranscriptContent(text, d.name, transcriptPath);
-    if (!session) continue;
-    if (session.endedAt > 0 && session.endedAt < cutoffMs) continue;
-    if (projectFilter && !session.projectPath.toLowerCase().includes(projectFilter.toLowerCase())) {
-      continue;
+    for (const d of convDirs) {
+      if (!d.isDirectory() || seenIds.has(d.name)) continue;
+      const transcriptPath = path.join(brainDir, d.name, '.system_generated', 'logs', 'transcript.jsonl');
+      const st = safeStat(transcriptPath);
+      if (!st || st.mtimeMs < cutoffMs || st.size > 40_000_000) continue;
+
+      let text: string;
+      try {
+        text = fs.readFileSync(transcriptPath, 'utf8');
+      } catch {
+        continue;
+      }
+
+      const session = parseAntigravityTranscriptContent(text, d.name, transcriptPath);
+      if (!session) continue;
+      if (session.endedAt > 0 && session.endedAt < cutoffMs) continue;
+      if (projectFilter && !session.projectPath.toLowerCase().includes(projectFilter.toLowerCase())) {
+        continue;
+      }
+      seenIds.add(d.name);
+      sessions.push(session);
     }
-    sessions.push(session);
   }
 
   return sessions;

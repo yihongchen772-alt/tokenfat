@@ -26,9 +26,19 @@ export interface StaticContribution {
 }
 
 function extractMcpServer(toolName: string): string | undefined {
-  // Claude Code MCP tools look like: mcp__github__list_issues or mcp__playwright__browser_navigate
-  const m = /^mcp__([^_]+(?:-[^_]+)*)__/i.exec(toolName);
+  // Claude Code MCP tools look like: mcp__github__list_issues or mcp__google_drive__search
+  const m = /^mcp__(.+?)__/i.exec(toolName);
   return m ? m[1] : undefined;
+}
+
+function extractCommandNames(raw: string): string[] {
+  const names: string[] = [];
+  const regex = /<command-name>\s*\/?([a-zA-Z0-9._:-]+)\s*<\/command-name>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(raw)) !== null) {
+    if (m[1]) names.push(m[1].toLowerCase());
+  }
+  return names;
 }
 
 function extractContentText(content: unknown): string {
@@ -87,12 +97,14 @@ export function parseClaudeSessionContent(
     usage: ReturnType<typeof emptyUsage>;
     toolUses: Array<{ id: string; name: string; input: Record<string, unknown> }>;
     precedingUserPrompt?: string;
+    invokedSkills?: string[];
   }
 
   const assistantByMsgId = new Map<string, RawAssistantEntry>();
   const toolResultsById = new Map<string, { chars: number; tokens: number; isError: boolean; preview: string }>();
 
   let latestUserPrompt: string | undefined;
+  let latestInvokedSkills: string[] = [];
   let orderCounter = 0;
 
   for (const line of lines) {
@@ -118,6 +130,8 @@ export function parseClaudeSessionContent(
     if (type === 'user' && msg) {
       const c = msg.content;
       if (typeof c === 'string') {
+        const cmds = extractCommandNames(c);
+        if (cmds.length > 0) latestInvokedSkills.push(...cmds);
         const cleaned = cleanUserPrompt(c);
         if (cleaned) latestUserPrompt = cleaned;
       } else if (Array.isArray(c)) {
@@ -138,6 +152,8 @@ export function parseClaudeSessionContent(
               preview: text.slice(0, 120),
             });
           } else if (b.type === 'text' && typeof b.text === 'string') {
+            const cmds = extractCommandNames(b.text);
+            if (cmds.length > 0) latestInvokedSkills.push(...cmds);
             const cleaned = cleanUserPrompt(b.text);
             if (cleaned) textChunks.push(cleaned);
           }
@@ -219,9 +235,11 @@ export function parseClaudeSessionContent(
           usage,
           toolUses,
           precedingUserPrompt: latestUserPrompt,
+          invokedSkills: latestInvokedSkills.length > 0 ? [...new Set(latestInvokedSkills)] : undefined,
         });
         // Consume prompt so subsequent tool-loop assistant turns don't repeat the same user prompt
         latestUserPrompt = undefined;
+        latestInvokedSkills = [];
       }
     }
   }
@@ -244,11 +262,25 @@ export function parseClaudeSessionContent(
             ? tu.input.path
             : undefined;
       const command = typeof tu.input.command === 'string' ? tu.input.command : undefined;
+      const skillName =
+        tu.name.toLowerCase() === 'skill'
+          ? typeof tu.input.skill === 'string'
+            ? tu.input.skill
+            : typeof tu.input.name === 'string'
+              ? tu.input.name
+              : undefined
+          : undefined;
+      const offset = typeof tu.input.offset === 'number' ? tu.input.offset : undefined;
+      const limit = typeof tu.input.limit === 'number' ? tu.input.limit : undefined;
+      const lineRange =
+        offset !== undefined || limit !== undefined ? `${offset ?? 1}:${limit ?? 'end'}` : undefined;
       return {
         id: tu.id,
         name: tu.name,
         mcpServer: extractMcpServer(tu.name),
+        skillName,
         filePath,
+        lineRange,
         command,
         resultChars: res?.chars ?? 0,
         resultTokens: res?.tokens ?? 0,
@@ -270,6 +302,7 @@ export function parseClaudeSessionContent(
       model: e.model,
       userPrompt: e.precedingUserPrompt,
       userPromptChars: e.precedingUserPrompt?.length ?? 0,
+      invokedSkills: e.invokedSkills,
       usage: e.usage,
       costUsd,
       isEstimatedCost: false,
@@ -345,8 +378,13 @@ const SECRET_PATTERNS: Array<{ kind: string; regex: RegExp }> = [
   { kind: 'GitHub PAT', regex: /\b(?:ghp_[a-zA-Z0-9]{25,}|github_pat_[a-zA-Z0-9_]{25,})\b/ },
   { kind: 'AWS Access Key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { kind: 'Slack Token', regex: /\bxox[baprs]-[a-zA-Z0-9-]{14,}\b/ },
-  { kind: 'Inline Bearer / Secret Env', regex: /(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|DATABASE_URL|STRIPE_SECRET)\s*=\s*['"]?[^\s'"]{12,}/i },
+  {
+    kind: 'Inline Bearer / Secret Env',
+    regex: /["']?(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|DATABASE_URL|STRIPE_SECRET|SUPABASE_SERVICE_ROLE_KEY)["']?\s*[:=]\s*['"]?(\$\{[^}]+\}|[^\s'",}]+)['"]?/i,
+  },
 ];
+
+const PLACEHOLDER_SECRET_VALUE = /^(?:\$\{[^}]+\}|\$[A-Z0-9_]+|<[^>]+>|YOUR_[A-Z0-9_]+|REDACTED|\*+|x{6,}|placeholder|changeme|postgres:\/\/[^@]*@localhost|mysql:\/\/[^@]*@localhost)/i;
 
 export function scanFileForSecrets(filePath: string, content: string): SecretLeakFinding[] {
   const findings: SecretLeakFinding[] = [];
@@ -354,7 +392,11 @@ export function scanFileForSecrets(filePath: string, content: string): SecretLea
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     for (const pat of SECRET_PATTERNS) {
-      if (pat.regex.test(line)) {
+      const m = pat.regex.exec(line);
+      if (m) {
+        if (m[1]) {
+          if (m[1].length < 12 || PLACEHOLDER_SECRET_VALUE.test(m[1])) continue;
+        }
         findings.push({
           filePath,
           lineNumber: i + 1,

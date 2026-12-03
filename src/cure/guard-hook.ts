@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveStableNodeBin, safeReadJsonObject } from '../utils/paths.js';
 
 export interface GuardConfig {
   warnTokens: number; // default 150_000
@@ -24,8 +25,18 @@ export interface GuardEvaluation {
   message?: string;
 }
 
+export function isGuardBypassPrompt(userPrompt: string): boolean {
+  const trimmed = userPrompt.trim();
+  return (
+    trimmed.startsWith('/handoff') ||
+    trimmed.startsWith('/clear') ||
+    trimmed.startsWith('/compact') ||
+    trimmed.startsWith('!')
+  );
+}
+
 /**
- * Pure evaluator for unit tests and documentation parity with the standalone hook script.
+ * Pure evaluator for unit tests and 100% logic parity with the standalone hook script.
  */
 export function evaluateGuardTranscript(
   transcriptContent: string,
@@ -33,6 +44,16 @@ export function evaluateGuardTranscript(
   nowMs: number,
   config: GuardConfig = DEFAULT_GUARD_CONFIG
 ): GuardEvaluation {
+  if (isGuardBypassPrompt(userPrompt)) {
+    return {
+      action: 'allow',
+      contextTokens: 0,
+      turns: 0,
+      idleMinutes: 0,
+      estimatedRebuildUsd: 0,
+    };
+  }
+
   const lines = transcriptContent.split('\n');
   let lastContextTokens = 0;
   let lastAssistantTs = 0;
@@ -72,7 +93,7 @@ export function evaluateGuardTranscript(
     lastAssistantTs > 0 && nowMs > lastAssistantTs
       ? Math.round(((nowMs - lastAssistantTs) / 60_000) * 10) / 10
       : 0;
-  // Conservative 5m/1h rebuild estimate (~$6.25/M for Opus or ~$3.75/M Sonnet -> ~$5/M midpoint)
+  // Conservative 5m/1h rebuild estimate (~$6.25/M for Opus or ~$3.75/M Sonnet -> ~$5.5/M midpoint)
   const estimatedRebuildUsd = (lastContextTokens / 1_000_000) * 5.5;
   const trimmedPrompt = userPrompt.trim();
   const isShortThrowaway =
@@ -143,25 +164,48 @@ export function evaluateGuardTranscript(
 
 /**
  * Generates a standalone, zero-dependency, <5ms Node ESM hook script installed at ~/.tokenfat/guard-hook.mjs
+ * Fail-open on any I/O or JSON error. Widens tail read up to 2MB if a single giant tool output exceeds 256KB.
  */
 export function buildGuardHookScript(config: GuardConfig = DEFAULT_GUARD_CONFIG): string {
   return `#!/usr/bin/env node
-// Installed by tokenfat --guard (100% local, zero network, <5ms)
+// Installed by tokenfat --guard (100% local, zero network, <5ms, fail-open)
 import fs from 'node:fs';
 
 const CONFIG = ${JSON.stringify(config)};
 
-function readTail(filePath, maxBytes = 262144) {
+function readTail(filePath, maxBytes) {
   const st = fs.statSync(filePath);
   const start = Math.max(0, st.size - maxBytes);
   const fd = fs.openSync(filePath, 'r');
   try {
     const buf = Buffer.alloc(st.size - start);
     fs.readSync(fd, buf, 0, buf.length, start);
-    return buf.toString('utf8');
+    return { text: buf.toString('utf8'), truncated: start > 0 };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+function scanLastUsage(tailText) {
+  const lines = tailText.split('\\n');
+  let lastContextTokens = 0;
+  let lastAssistantTs = 0;
+  for (const line of lines) {
+    if (!line || line[0] !== '{') continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if (obj.type === 'assistant' && obj.message && obj.message.usage) {
+      const u = obj.message.usage;
+      const totalIn =
+        Number(u.input_tokens || 0) +
+        Number(u.cache_read_input_tokens || 0) +
+        Number(u.cache_creation_input_tokens || 0);
+      if (totalIn > 0) lastContextTokens = totalIn;
+      const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : Number(obj.timestamp || 0);
+      if (ts > 0) lastAssistantTs = ts;
+    }
+  }
+  return { lastContextTokens, lastAssistantTs };
 }
 
 let raw = '';
@@ -183,41 +227,33 @@ const prompt = String(event.prompt || '');
 if (!transcriptPath || !fs.existsSync(transcriptPath)) {
   process.exit(0);
 }
-if (prompt.trim().startsWith('/handoff') || prompt.trim().startsWith('/clear') || prompt.trim().startsWith('/compact') || prompt.trim().startsWith('!')) {
+const trimmed = prompt.trim();
+if (
+  trimmed.startsWith('/handoff') ||
+  trimmed.startsWith('/clear') ||
+  trimmed.startsWith('/compact') ||
+  trimmed.startsWith('!')
+) {
   process.exit(0);
 }
 
-let tail = '';
-try {
-  tail = readTail(transcriptPath);
-} catch {
-  process.exit(0);
-}
-
-const lines = tail.split('\\n');
 let lastContextTokens = 0;
 let lastAssistantTs = 0;
-
-for (const line of lines) {
-  if (!line || line[0] !== '{') continue;
-  let obj;
-  try { obj = JSON.parse(line); } catch { continue; }
-  if (obj.type === 'assistant' && obj.message && obj.message.usage) {
-    const u = obj.message.usage;
-    const totalIn =
-      Number(u.input_tokens || 0) +
-      Number(u.cache_read_input_tokens || 0) +
-      Number(u.cache_creation_input_tokens || 0);
-    if (totalIn > 0) lastContextTokens = totalIn;
-    const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : Number(obj.timestamp || 0);
-    if (ts > 0) lastAssistantTs = ts;
+try {
+  const first = readTail(transcriptPath, 262144);
+  ({ lastContextTokens, lastAssistantTs } = scanLastUsage(first.text));
+  // If a single huge >256KB tool output dominated the tail, widen once to 2MB
+  if (lastContextTokens === 0 && first.truncated) {
+    const wider = readTail(transcriptPath, 2 * 1024 * 1024);
+    ({ lastContextTokens, lastAssistantTs } = scanLastUsage(wider.text));
   }
+} catch {
+  process.exit(0);
 }
 
 const nowMs = Date.now();
 const idleMinutes = lastAssistantTs > 0 && nowMs > lastAssistantTs ? Math.round(((nowMs - lastAssistantTs) / 60000) * 10) / 10 : 0;
 const estRebuildUsd = (lastContextTokens / 1e6) * 5.5;
-const trimmed = prompt.trim();
 const isShortThrowaway = trimmed.length > 0 && trimmed.length <= 28 && !trimmed.startsWith('/');
 const k = Math.round(lastContextTokens / 1000);
 
@@ -247,32 +283,49 @@ process.exit(0);
 `;
 }
 
-const HOOK_MARKER = 'tokenfat/guard-hook.mjs';
+// OS-agnostic marker (matches both POSIX `/` and Windows `\\` paths!)
+const HOOK_MARKER = 'guard-hook.mjs';
 
 export function getGuardHookPath(homeDir: string): string {
   return path.join(homeDir, '.tokenfat', 'guard-hook.mjs');
 }
 
+export function formatNodeHookCommand(nodeBin: string, scriptPath: string): string {
+  // Normalize backslashes on Windows so commands work under both Git Bash and cmd.exe
+  const cleanNode = process.platform === 'win32' ? nodeBin.replace(/\\/g, '/') : nodeBin;
+  const cleanScript = process.platform === 'win32' ? scriptPath.replace(/\\/g, '/') : scriptPath;
+  return `"${cleanNode}" "${cleanScript}"`;
+}
+
 export function installClaudeGuardHook(
   homeDir: string,
-  config: GuardConfig = DEFAULT_GUARD_CONFIG
-): { hookPath: string; settingsPath: string; updated: boolean } {
+  config: GuardConfig = DEFAULT_GUARD_CONFIG,
+  opts?: { onlyIfClaudeExists?: boolean }
+): { hookPath: string; settingsPath: string; updated: boolean; skippedReason?: string } {
   const hookPath = getGuardHookPath(homeDir);
+  const settingsPath = path.join(homeDir, '.claude', 'settings.json');
+
+  if (opts?.onlyIfClaudeExists && !fs.existsSync(path.dirname(settingsPath))) {
+    return { hookPath, settingsPath, updated: false, skippedReason: 'Claude Code directory not detected' };
+  }
+
   fs.mkdirSync(path.dirname(hookPath), { recursive: true });
   fs.writeFileSync(hookPath, buildGuardHookScript(config), { encoding: 'utf8', mode: 0o755 });
 
-  const settingsPath = path.join(homeDir, '.claude', 'settings.json');
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
 
-  let settings: Record<string, unknown> = {};
-  if (fs.existsSync(settingsPath)) {
-    try {
-      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
-    } catch {
-      settings = {};
-    }
+  const parsed = safeReadJsonObject(settingsPath);
+  if (!parsed.ok) {
+    // NEVER clobber a JSONC / malformed user settings.json!
+    return {
+      hookPath,
+      settingsPath,
+      updated: false,
+      skippedReason: `Skipped updating ${settingsPath} to preserve existing file: ${parsed.error}`,
+    };
   }
 
+  const settings = parsed.data;
   const hooks = (settings.hooks && typeof settings.hooks === 'object'
     ? { ...(settings.hooks as Record<string, unknown>) }
     : {}) as Record<string, unknown>;
@@ -280,13 +333,14 @@ export function installClaudeGuardHook(
     ? [...(hooks.UserPromptSubmit as Array<Record<string, unknown>>)]
     : [];
 
-  // Remove any previous tokenfat hook entry cleanly before inserting updated one
+  // Remove any previous tokenfat hook entry cleanly (OS-agnostic) before inserting updated one
   const filtered = existingList.filter((entry) => !JSON.stringify(entry).includes(HOOK_MARKER));
+  const nodeBin = resolveStableNodeBin();
   filtered.push({
     hooks: [
       {
         type: 'command',
-        command: `"${process.execPath}" "${hookPath}"`,
+        command: formatNodeHookCommand(nodeBin, hookPath),
         timeout: 5,
       },
     ],
@@ -310,8 +364,9 @@ export function uninstallClaudeGuardHook(homeDir: string): { removed: boolean; s
   }
 
   if (fs.existsSync(settingsPath)) {
-    try {
-      const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    const parsed = safeReadJsonObject(settingsPath);
+    if (parsed.ok) {
+      const settings = parsed.data;
       const hooks = settings.hooks as Record<string, unknown> | undefined;
       if (hooks && Array.isArray(hooks.UserPromptSubmit)) {
         const before = hooks.UserPromptSubmit.length;
@@ -321,12 +376,11 @@ export function uninstallClaudeGuardHook(homeDir: string): { removed: boolean; s
         if (after.length !== before) {
           hooks.UserPromptSubmit = after;
           if (after.length === 0) delete hooks.UserPromptSubmit;
+          if (Object.keys(hooks).length === 0) delete settings.hooks;
           fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf8');
           removed = true;
         }
       }
-    } catch {
-      // ignore malformed settings
     }
   }
 

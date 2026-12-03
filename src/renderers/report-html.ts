@@ -23,6 +23,7 @@ export function renderHtmlReport(report: AuditReport, lang: Lang): string {
     totalCostUsd: report.totalCostUsd,
     totalWastedCostUsd: report.totalWastedCostUsd,
     agentSummaries: report.agentSummaries,
+    topFattestSessions: report.topFattestSessions,
     topToolBombs: report.topToolBombs,
     topCacheMisses: report.topCacheMisses,
     topRepeatedReads: report.topRepeatedReads,
@@ -211,6 +212,7 @@ export function renderHtmlReport(report: AuditReport, lang: Lang): string {
     <div class="filter-bar" id="agentFilter"></div>
     <div class="tabs" id="tabs">
       <button class="tab-btn active" data-tab="bombs">${escapeHtml(t(lang, 'Tool Compounding Bombs', '工具输出复利核弹'))}</button>
+      <button class="tab-btn" data-tab="sessions">${escapeHtml(t(lang, 'Fattest Sessions', '最胖会话曲线'))}</button>
       <button class="tab-btn" data-tab="cache">${escapeHtml(t(lang, 'Cache Misses', 'Cache Miss 暴击'))}</button>
       <button class="tab-btn" data-tab="zombies">${escapeHtml(t(lang, 'Zombie MCPs & Security', '僵尸配置与安全'))}</button>
       <button class="tab-btn" data-tab="rx">${escapeHtml(t(lang, 'Diet Plan (--fix)', '瘦身处方 (--fix)'))}</button>
@@ -250,6 +252,22 @@ function renderTab() {
     if (!rows.length) { body.innerHTML = '<div class="muted">No compounding bombs in selection.</div>'; return; }
     body.innerHTML = '<table><thead><tr><th>Agent</th><th>Tool / Target</th><th>Output</th><th>Carried</th><th>Compounded</th><th>Wasted</th></tr></thead><tbody>' +
       rows.map(r => '<tr><td class="mono">' + esc(r.agent) + '</td><td><strong>' + esc(r.toolName) + '</strong> <span class="mono muted">' + esc(r.target) + '</span></td><td class="mono">' + fmtTok(r.outputTokens) + '</td><td class="mono">' + r.remainingTurns + ' turns</td><td class="mono">' + fmtTok(r.compoundedTokens) + '</td><td class="mono cost">' + fmtUsd(r.wastedCostUsd) + '</td></tr>').join('') +
+      '</tbody></table>';
+  } else if (currentTab === 'sessions') {
+    const rows = (DATA.topFattestSessions || []).filter(match);
+    if (!rows.length) { body.innerHTML = '<div class="muted">No sessions in selection.</div>'; return; }
+    const spark = (curve) => {
+      if (!curve || !curve.length) return '';
+      const mx = Math.max(...curve, 1);
+      return '<div style="display:flex;align-items:flex-end;gap:2px;height:22px;width:110px">' +
+        curve.map(v => {
+          const h = Math.max(2, Math.round((v / mx) * 22));
+          const col = v >= 180000 ? '#ef4444' : v >= 120000 ? '#f59e0b' : '#38bdf8';
+          return '<span style="flex:1;height:' + h + 'px;background:' + col + ';border-radius:1px"></span>';
+        }).join('') + '</div>';
+    };
+    body.innerHTML = '<table><thead><tr><th>Agent</th><th>Project / Session</th><th>Turns</th><th>Peak Context</th><th>Context Curve</th><th>Waste / Total</th></tr></thead><tbody>' +
+      rows.map(r => '<tr><td class="mono">' + esc(r.agent) + '</td><td><strong>' + esc(r.projectName) + '</strong> <span class="mono muted">' + esc(String(r.sessionId).slice(0, 12)) + '</span></td><td class="mono">' + r.turns + '</td><td class="mono">' + fmtTok(r.peakContextTokens) + '</td><td>' + spark(r.contextCurve) + '</td><td class="mono"><span class="cost">' + fmtUsd(r.wastedCostUsd) + '</span> <span class="muted">/ ' + fmtUsd(r.totalCostUsd) + '</span></td></tr>').join('') +
       '</tbody></table>';
   } else if (currentTab === 'cache') {
     const rows = DATA.topCacheMisses.filter(match);

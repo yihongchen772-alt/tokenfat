@@ -40,7 +40,7 @@ describe('Renderers & Viral Export Pipelines', () => {
 
     const fix = renderFixPlan(report, 'zh');
     expect(fix).toContain('permissions.deny');
-    expect(fix).toContain('rtk');
+    expect(fix).toContain('--cure');
   });
 
   it('renders crisp SVG and PNG Token Nutrition Facts card', async () => {

@@ -79,14 +79,23 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
       );
       const outWarn = JSON.parse(
         execFileSync(process.execPath, [hookFile], {
-          input: JSON.stringify({ transcriptPath: transcript, lastUserInput: 'refactor the parser module carefully' }),
+          input: JSON.stringify({ invocationNum: 1, transcriptPath: transcript, lastUserInput: 'refactor the parser module carefully' }),
           encoding: 'utf8',
         })
       );
       expect(outWarn.injectSteps[0].systemMessage.systemMessage).toBe('');
       expect(outWarn.injectSteps[0].systemMessage.metadata.user_markdown).toContain('250K');
 
-      // 180K idle 10m + short prompt -> terminationBehavior: "terminate"
+      // Secondary tool-loop invocation (invocationNum: 2) MUST be silent (no banner spam!)
+      const outLoop = JSON.parse(
+        execFileSync(process.execPath, [hookFile], {
+          input: JSON.stringify({ invocationNum: 2, transcriptPath: transcript, lastUserInput: 'refactor the parser module carefully' }),
+          encoding: 'utf8',
+        })
+      );
+      expect(outLoop).toEqual({});
+
+      // 180K idle 10m + short prompt on invocationNum: 1 -> terminationBehavior: "terminate"
       fs.writeFileSync(
         transcript,
         JSON.stringify({
@@ -99,12 +108,21 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
       );
       const outBlock = JSON.parse(
         execFileSync(process.execPath, [hookFile], {
-          input: JSON.stringify({ transcriptPath: transcript, lastUserInput: '继续' }),
+          input: JSON.stringify({ invocationNum: 1, transcriptPath: transcript, lastUserInput: 'continue' }),
           encoding: 'utf8',
         })
       );
       expect(outBlock.terminationBehavior).toBe('terminate');
       expect(outBlock.injectSteps[0].errorMessage.userMessage).toContain('180K');
+
+      // Same short prompt on invocationNum: 2 (after a >5m slow tool!) MUST NOT terminate mid-task!
+      const outNoMidAbort = JSON.parse(
+        execFileSync(process.execPath, [hookFile], {
+          input: JSON.stringify({ invocationNum: 2, transcriptPath: transcript, lastUserInput: 'continue' }),
+          encoding: 'utf8',
+        })
+      );
+      expect(outNoMidAbort).toEqual({});
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
