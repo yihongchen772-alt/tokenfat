@@ -17,13 +17,13 @@ import {
 import { buildDemoDataset, runForensicAudit } from '../src/index.js';
 
 describe('Active Cure Engine (Guard Hook, /handoff, Hygiene, Zombie Archive, Progress)', () => {
-  it('Guard Hook script accurately allows lean sessions, warns on elephant sessions, and blocks strict cache-miss throwaway prompts', () => {
+  it('Guard Hook script accurately allows lean sessions, warns on staircase milestones, deduplicates repeats, and NEVER blocks user prompts', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenfat-guard-'));
     try {
       const { hookPath, settingsPath } = installClaudeGuardHook(tmpHome, {
-        warnTokens: 150_000,
-        critTokens: 220_000,
-        strictCacheBlock: true,
+        warnTokens: 180_000,
+        critTokens: 240_000,
+        strictCacheBlock: true, // deprecated — must STILL never block!
         ttlMinutes: 5,
       });
 
@@ -49,7 +49,7 @@ describe('Active Cure Engine (Guard Hook, /handoff, Hygiene, Zombie Archive, Pro
       });
       expect(outLean.trim()).toBe('');
 
-      // 2. Elephant session (260K, recent 1m) -> exit 0 + additionalContext warning JSON
+      // 2. Elephant session (260K, recent 1m) -> exit 0 + non-blocking additionalContext reminder
       fs.writeFileSync(
         transcriptPath,
         JSON.stringify({
@@ -63,49 +63,46 @@ describe('Active Cure Engine (Guard Hook, /handoff, Hygiene, Zombie Archive, Pro
         encoding: 'utf8',
       });
       const parsed = JSON.parse(outElephant);
-      expect(parsed.hookSpecificOutput.additionalContext).toContain('CRITICAL');
-      expect(parsed.hookSpecificOutput.additionalContext).toContain('/handoff');
+      expect(parsed.hookSpecificOutput.additionalContext).toContain('260K');
+      expect(parsed.hookSpecificOutput.additionalContext).toContain('/compact');
 
-      // 3. Strict Cache-Miss Shield (190K, idle 12m, short prompt "continue") -> exit 2 BLOCK!
+      // 3. Same milestone on next turn -> deduplicated (silent, zero spam!)
+      const outDedup = execFileSync(process.execPath, [hookPath], {
+        input: JSON.stringify({ transcript_path: transcriptPath, prompt: 'continue' }),
+        encoding: 'utf8',
+      });
+      expect(outDedup.trim()).toBe('');
+
+      // 4. Even idle 12m + short prompt "continue" or Chinese task -> NEVER exits 2 / NEVER blocks!
       fs.writeFileSync(
         transcriptPath,
         JSON.stringify({
           type: 'assistant',
           timestamp: new Date(now - 12 * 60_000).toISOString(),
-          message: { usage: { input_tokens: 100, cache_read_input_tokens: 190_000, cache_creation_input_tokens: 0 } },
+          message: { usage: { input_tokens: 100, cache_read_input_tokens: 310_000, cache_creation_input_tokens: 0 } },
         }) + '\n'
       );
-      let blockedExitCode = 0;
-      let blockedStderr = '';
-      try {
-        execFileSync(process.execPath, [hookPath], {
-          input: JSON.stringify({ transcript_path: transcriptPath, prompt: 'continue' }),
-          encoding: 'utf8',
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-      } catch (err: unknown) {
-        const e = err as { status?: number; stderr?: string };
-        blockedExitCode = e.status ?? 0;
-        blockedStderr = String(e.stderr ?? '');
-      }
-      expect(blockedExitCode).toBe(2);
-      expect(blockedStderr).toContain('Blocked accidental Cache-Miss');
+      const outNeverBlock = execFileSync(process.execPath, [hookPath], {
+        input: JSON.stringify({ transcript_path: transcriptPath, prompt: '帮我改一下这个按钮' }),
+        encoding: 'utf8',
+      });
+      expect(JSON.parse(outNeverBlock).hookSpecificOutput.additionalContext).toContain('310K');
 
-      // 4. Bypass with "!" prefix -> exit 0
+      // 5. Bypass with "!" / "！" prefix -> exit 0 silent
       const outBypass = execFileSync(process.execPath, [hookPath], {
-        input: JSON.stringify({ transcript_path: transcriptPath, prompt: '!continue' }),
+        input: JSON.stringify({ transcript_path: transcriptPath, prompt: '！continue' }),
         encoding: 'utf8',
       });
       expect(outBypass.trim()).toBe('');
 
-      // Pure evaluator parity check
+      // Pure evaluator parity check: never returns 'block'
       const evalRes = evaluateGuardTranscript(fs.readFileSync(transcriptPath, 'utf8'), 'continue', now, {
-        warnTokens: 150_000,
-        critTokens: 220_000,
+        warnTokens: 180_000,
+        critTokens: 240_000,
         strictCacheBlock: true,
         ttlMinutes: 5,
       });
-      expect(evalRes.action).toBe('block');
+      expect(evalRes.action).toBe('warn');
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

@@ -6,10 +6,10 @@ const END_MARKER = '<!-- tokenfat:hygiene:end -->';
 
 export const HYGIENE_BLOCK = `${START_MARKER}
 ## Context Hygiene (managed by tokenfat)
-- **Avoid log compounding bombs**: Never dump full test/build logs or giant directory trees into main context. Pipe verbose commands through \`| tail -n 60\` or filter to failing lines only.
-- **Isolate noisy exploration**: Delegate web browsing, broad codebase search, and reading huge reference files to subagents so raw outputs do not compound across turns.
-- **Skip noise files**: Do not read lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`), build bundles (\`dist/\`, \`build/\`), or giant logs directly.
-- **Prevent Context Rot**: If a session gets long or changes topic, suggest \`/handoff\` + \`/clear\`.
+- **Large files & whole folders (NEVER refuse or skip)**: When the user asks to inspect an entire directory or a large file, start with \`tokenfat_digest\` (or \`npx tokenfat --digest <path>\`) for a complete line-indexed structural map at ~10x fewer tokens, then read exact target sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
+- **Avoid log compounding bombs**: Never dump full verbose test/build logs into main context. Pipe verbose commands through \`| tail -n 60\` or filter to failing lines only.
+- **Skip machine-generated junk**: Do not full-read lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`Cargo.lock\`) or minified bundles/sourcemaps (\`*.min.js\`, \`*.map\`).
+- **Keep sessions sharp**: When context grows large or switches tasks, use \`/compact\` (auto-restores tokenfat lossless anchor) or \`/handoff\` + \`/clear\`.
 ${END_MARKER}`;
 
 export function injectHygieneIntoFile(filePath: string): 'created' | 'updated' | 'unchanged' {

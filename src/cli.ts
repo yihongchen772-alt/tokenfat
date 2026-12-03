@@ -6,6 +6,10 @@ import { VERSION } from './version.js';
 import { getHomeDir } from './utils/paths.js';
 import { scanAllAgents } from './parsers/index.js';
 import { runForensicAudit } from './auditors/index.js';
+import {
+  computeBeforeAfterComparison,
+  renderBeforeAfterReport,
+} from './auditors/before-after.js';
 import { buildDemoDataset } from './demo/fixture.js';
 import { renderFixPlan, renderTerminalReport } from './renderers/terminal.js';
 import { exportNutritionCard } from './renderers/card-svg.js';
@@ -16,11 +20,17 @@ import {
   installClaudeGuardHook,
   uninstallClaudeGuardHook,
 } from './cure/guard-hook.js';
+import {
+  extractAnchorFromTranscriptFile,
+  findAndBuildWorkspaceAnchor,
+} from './cure/compact-anchor.js';
+import { digestTarget } from './digest/index.js';
 import { archiveZombieSkills, restoreArchivedSkills } from './cure/zombie-archive.js';
 import {
   executeCure,
   executeUncure,
   getInstallStatus,
+  readInstallManifest,
   renderCureReport,
   renderInstallStatus,
 } from './cure/index.js';
@@ -38,6 +48,12 @@ interface ParsedCliArgs {
   demo: boolean;
   card?: string;
   html?: string;
+  digest?: string;
+  maxTokens: number;
+  anchor: boolean;
+  anchorPath?: string;
+  compare: boolean;
+  since?: string;
   fix: boolean;
   cure: boolean;
   uncure: boolean;
@@ -45,6 +61,7 @@ interface ParsedCliArgs {
   guard: boolean;
   unguard: boolean;
   strict: boolean;
+  shellDiet: boolean;
   noShellRewrite: boolean;
   pruneZombies: boolean;
   restoreZombies: boolean;
@@ -59,46 +76,53 @@ interface ParsedCliArgs {
 
 function printHelp(): void {
   console.log(`
-${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim(`v${VERSION}`)} — Diagnose AND Cure AI Coding Context Bloat
-100% Local · Zero Network · Zero LLM Cost
+${c.bold(c.brightCyan('⚡ tokenfat'))} ${c.dim(`v${VERSION}`)} — Zero-Friction Context Compression & Token Waste Forensics
+100% Local · Zero Network · Zero LLM Cost · Zero Prompt Blocking
 Supports: Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode, Cursor (Lite)
 
 ${c.bold('USAGE')}
   npx tokenfat [options]
 
-${c.bold('DIAGNOSE OPTIONS')}
+${c.bold('DIAGNOSE & DIGEST OPTIONS')}
   --demo                  Run with realistic multi-agent demo dataset
   --agent <list>          Agents: all | claude,antigravity,gemini,codex,opencode,cursor (default: all)
   --days <n>              Lookback window in days, 1–365 (default: 30)
   --project <name>        Filter sessions matching project path substring
   --lang <en|zh>          Output language: en (default) or zh (Chinese)
   --zh                    Shortcut for --lang zh
+  --digest <path>         Build a 10x smaller line-indexed skeleton map of a whole folder or large file
+  --max-tokens <n>        Token budget for --digest output, 400–50000 (default: 4000)
+  --anchor [file]         Extract a <=35-line lossless session anchor from active/specified transcript
+  --compare               Verified Before-vs-After savings report using your real logs
+  --since <YYYY-MM-DD>    Custom cutoff date for --compare (defaults to install date)
   --card [file]           Export Apple Health "Token Nutrition Facts" PNG/SVG card (default: tokenfat-card.png)
   --html [file]           Export offline single-file interactive HTML report (default: tokenfat-report.html)
-  --json                  Output raw AuditReport JSON
+  --json                  Output machine-readable JSON
   --redact                Mask prompt snippets for extra-safe public screenshots
   --status, --doctor      Check detected clients, active hooks/MCPs, SQLite engine & live savings
-  --mcp                   Run as a zero-dependency Stdio MCP Server (Claude Desktop / Antigravity / Codex)
+  --mcp                   Run as a zero-dependency Stdio MCP Server (includes tokenfat_digest & tokenfat_anchor)
 
-${c.bold('ACTIVE CURE OPTIONS (TREATMENT)')}
-  --cure                  Preview full active treatment (Guard + PreToolUse Auto-Diet + /handoff + Hygiene + MCP)
-  --cure --apply          Install active treatment for detected clients only (100% reversible via --uncure)
-  --strict                With --cure/--guard: block accidental short prompts on expired >150K caches
-  --no-shell-rewrite      With --cure --apply: install Read file-shield only (leave Bash commands untouched)
-  --guard                 Install only the <5ms Elephant Session & Cache-Miss Claude Code Hook
+${c.bold('ZERO-FRICTION COMPRESSION SUITE (--cure)')}
+  --cure                  Preview full compression suite (PreCompact/SessionStart Anchor + Lockfile Shield + /handoff + MCP)
+  --cure --apply          Install for detected clients only (100% reversible via --uncure; never blocks prompts or large reads)
+  --shell-diet            Opt-in with --cure --apply: live error-indexed shell log trimming (default: Bash untouched)
+  --no-shell-rewrite      Explicit alias keeping Bash commands untouched (now default in v0.6.0)
+  --guard                 Install only the non-blocking staircase guard hook (180K / 240K / +60K)
   --unguard               Remove the tokenfat Claude Code Guard Hook
   --prune-zombies         Archive 0-call zombie skills safely to ~/.tokenfat/archived-skills/
   --restore-zombies       Restore all archived zombie skills back to original folders
-  --uncure                Cleanly roll back all hooks, /handoff, MCP entries, hygiene & workspace patches
-  --fix [--apply]         Preview or apply workspace deny/ignore prescriptions only
+  --uncure                Cleanly roll back all hooks (including PreCompact/SessionStart), /handoff, MCP & workspace patches
+  --fix [--apply]         Preview or apply lockfile/build-artifact workspace ignore rules only
 
   -v, --version           Print version
   -h, --help              Show this help message
 
 ${c.bold('EXAMPLES')}
   npx tokenfat
-  npx tokenfat --zh --card my-fat-card.png --redact
-  npx tokenfat --cure --apply --strict
+  npx tokenfat --digest ./src
+  npx tokenfat --cure --apply
+  npx tokenfat --compare
+  npx tokenfat --anchor
   npx tokenfat --status
   npx tokenfat --uncure
 `);
@@ -110,6 +134,9 @@ function parseArgs(argv: string[]): ParsedCliArgs {
     days: 30,
     lang: 'en',
     demo: false,
+    maxTokens: 4000,
+    anchor: false,
+    compare: false,
     fix: false,
     cure: false,
     uncure: false,
@@ -117,6 +144,7 @@ function parseArgs(argv: string[]): ParsedCliArgs {
     guard: false,
     unguard: false,
     strict: false,
+    shellDiet: false,
     noShellRewrite: false,
     pruneZombies: false,
     restoreZombies: false,
@@ -147,12 +175,16 @@ function parseArgs(argv: string[]): ParsedCliArgs {
       res.uncure = true;
     } else if (arg === '--status' || arg === '--doctor') {
       res.status = true;
+    } else if (arg === '--compare' || arg === '--proof') {
+      res.compare = true;
     } else if (arg === '--guard') {
       res.guard = true;
     } else if (arg === '--unguard') {
       res.unguard = true;
     } else if (arg === '--strict') {
       res.strict = true;
+    } else if (arg === '--shell-diet' || arg === '--shell-trim') {
+      res.shellDiet = true;
     } else if (arg === '--no-shell-rewrite') {
       res.noShellRewrite = true;
     } else if (arg === '--prune-zombies') {
@@ -169,6 +201,41 @@ function parseArgs(argv: string[]): ParsedCliArgs {
       res.redact = true;
     } else if (arg === '--zh') {
       res.lang = 'zh';
+    } else if (arg === '--digest') {
+      if (!next || next.startsWith('-')) {
+        res.argErrors.push('Missing target path for --digest (e.g. `npx tokenfat --digest ./src`)');
+      } else {
+        res.digest = next;
+        i++;
+      }
+    } else if (arg === '--max-tokens') {
+      if (!next || next.startsWith('-')) {
+        res.argErrors.push('Missing value for --max-tokens (expected 400–50000)');
+      } else {
+        const parsed = Number(next);
+        if (Number.isFinite(parsed) && parsed >= 100) {
+          res.maxTokens = Math.max(400, Math.min(50_000, Math.round(parsed)));
+        } else {
+          res.argErrors.push(`Invalid --max-tokens value "${next}" (expected 400–50000)`);
+        }
+        i++;
+      }
+    } else if (arg === '--anchor') {
+      res.anchor = true;
+      if (next && !next.startsWith('-')) {
+        res.anchorPath = next;
+        i++;
+      }
+    } else if (arg === '--since') {
+      if (!next || next.startsWith('-')) {
+        res.argErrors.push('Missing date for --since (expected YYYY-MM-DD)');
+      } else if (!Number.isFinite(Date.parse(next))) {
+        res.argErrors.push(`Invalid --since date "${next}" (expected ISO date like 2026-12-01)`);
+        i++;
+      } else {
+        res.since = next;
+        i++;
+      }
     } else if (arg === '--lang') {
       if (!next || next.startsWith('-')) {
         res.argErrors.push('Missing value for --lang (expected: en or zh)');
@@ -260,17 +327,142 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (args.strict && !args.json) {
+    console.error(
+      c.yellow(
+        args.lang === 'zh'
+          ? 'ℹ --strict 发消息硬拦截已于 v0.6.0 移除；tokenfat 现专注于无感压缩与零失忆自动锚点，永不拦你发消息。'
+          : 'ℹ --strict prompt blocking was removed in v0.6.0; tokenfat now focuses on zero-friction compression & lossless compaction anchors.'
+      )
+    );
+  }
+
   if (args.mcp) {
     startMcpStdioServer();
     return;
   }
 
+  // Whole-folder or large-file line-indexed structural digest
+  if (args.digest) {
+    const result = digestTarget(args.digest, { maxTokens: args.maxTokens, lang: args.lang });
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(result.markdown);
+    }
+    return;
+  }
+
+  // Deterministic <=35-line lossless session anchor
+  if (args.anchor) {
+    if (args.anchorPath) {
+      const anchor = extractAnchorFromTranscriptFile(path.resolve(args.anchorPath));
+      if (!anchor) {
+        console.error(c.brightRed(`tokenfat: Could not read or parse transcript: ${args.anchorPath}`));
+        process.exitCode = 1;
+        return;
+      }
+      if (args.json) {
+        console.log(JSON.stringify(anchor, null, 2));
+      } else {
+        console.log(anchor.markdown);
+      }
+      return;
+    }
+
+    const lookup = findAndBuildWorkspaceAnchor(homeDir, process.cwd(), args.project);
+    if (!lookup.found || !lookup.anchor) {
+      if (args.json) {
+        console.log(JSON.stringify({ found: false }, null, 2));
+      } else {
+        console.log(
+          c.yellow(
+            args.lang === 'zh'
+              ? '当前工作区暂未找到近期本地会话日志或压缩锚点。'
+              : 'No recent local session transcript or saved anchor found for this workspace.'
+          )
+        );
+      }
+      return;
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(lookup, null, 2));
+    } else {
+      console.log(lookup.anchor.markdown);
+    }
+    return;
+  }
+
   if (args.status) {
-    const snapshot = await getInstallStatus(homeDir);
+    const manifest = readInstallManifest(homeDir);
+    let beforeAfter;
+    if (manifest.installedAt) {
+      const scanOpts: ScanOptions = {
+        agents: args.agents,
+        days: Math.max(args.days, 30),
+        cwd: process.cwd(),
+        homeDir,
+        demo: false,
+        lang: args.lang,
+        redactPrompts: true,
+      };
+      const bundle = await scanAllAgents(scanOpts);
+      beforeAfter = computeBeforeAfterComparison(
+        bundle.sessions,
+        homeDir,
+        manifest.installedAt,
+        'install-manifest'
+      );
+    }
+    const snapshot = await getInstallStatus(homeDir, beforeAfter);
     if (args.json) {
       console.log(JSON.stringify(snapshot, null, 2));
     } else {
       console.log(renderInstallStatus(snapshot, args.lang));
+    }
+    return;
+  }
+
+  // Verified Before-vs-After savings report
+  if (args.compare) {
+    const manifest = readInstallManifest(homeDir);
+    const cutoffIso = args.since
+      ? new Date(Date.parse(args.since)).toISOString()
+      : manifest.installedAt;
+    const cutoffSource: 'install-manifest' | 'since-flag' = args.since
+      ? 'since-flag'
+      : 'install-manifest';
+
+    if (!cutoffIso) {
+      const msg =
+        args.lang === 'zh'
+          ? '未检测到安装基线时间。请先运行 `npx tokenfat --cure --apply --zh`，或用 `--since YYYY-MM-DD` 指定任意日期对比。'
+          : 'No install baseline recorded yet. Run `npx tokenfat --cure --apply` first, or pass `--since YYYY-MM-DD` to compare any date.';
+      if (args.json) {
+        console.log(JSON.stringify({ error: msg }, null, 2));
+      } else {
+        console.log(c.yellow(msg));
+      }
+      return;
+    }
+
+    const scanOpts: ScanOptions = {
+      agents: args.agents,
+      days: Math.max(args.days, 30),
+      projectPath: args.project,
+      cwd: process.cwd(),
+      homeDir,
+      demo: false,
+      lang: args.lang,
+      redactPrompts: args.redact,
+    };
+    const bundle = await scanAllAgents(scanOpts);
+    const comparison = computeBeforeAfterComparison(bundle.sessions, homeDir, cutoffIso, cutoffSource);
+    if (args.json) {
+      console.log(JSON.stringify(comparison, null, 2));
+    } else {
+      console.log(renderBeforeAfterReport(comparison, args.lang));
     }
     return;
   }
@@ -281,8 +473,8 @@ async function main(): Promise<void> {
     console.log(
       c.brightGreen(
         args.lang === 'zh'
-          ? `✓ 已无损卸载 tokenfat 全部治疗组件（Guard Hook: ${res.guardRemoved ? '已移除' : '无'}, /handoff: ${res.handoffRemoved.length}, Hygiene 规则: ${res.hygieneRemoved.length}, 工作区还原: ${res.workspaceReverted.length}, 客户端集成: ${res.clientIntegrationsRemoved.length}, 还原 Skill: ${res.skillsRestored.length}）`
-          : `✓ Cleanly uninstalled tokenfat cure components (guard=${res.guardRemoved}, handoff=${res.handoffRemoved.length}, hygiene=${res.hygieneRemoved.length}, workspaceReverted=${res.workspaceReverted.length}, clients=${res.clientIntegrationsRemoved.length}, restoredSkills=${res.skillsRestored.length})`
+          ? `✓ 已无损卸载 tokenfat 全部组件（Guard/Anchor Hook: ${res.guardRemoved ? '已移除' : '无'}, /handoff: ${res.handoffRemoved.length}, Hygiene 规则: ${res.hygieneRemoved.length}, 工作区还原: ${res.workspaceReverted.length}, 客户端集成: ${res.clientIntegrationsRemoved.length}, 还原 Skill: ${res.skillsRestored.length}）`
+          : `✓ Cleanly uninstalled tokenfat components (hooks=${res.guardRemoved}, anchors=${res.compactAnchorsRemoved.length}, handoff=${res.handoffRemoved.length}, hygiene=${res.hygieneRemoved.length}, workspaceReverted=${res.workspaceReverted.length}, clients=${res.clientIntegrationsRemoved.length}, restoredSkills=${res.skillsRestored.length})`
       )
     );
     return;
@@ -303,7 +495,7 @@ async function main(): Promise<void> {
   if (args.guard && !args.cure) {
     const res = installClaudeGuardHook(homeDir, {
       ...DEFAULT_GUARD_CONFIG,
-      strictCacheBlock: args.strict,
+      strictCacheBlock: false,
     });
     if (res.skippedReason) {
       console.error(c.yellow(`⚠ ${res.skippedReason}`));
@@ -313,8 +505,8 @@ async function main(): Promise<void> {
     console.log(
       c.brightGreen(
         args.lang === 'zh'
-          ? `✓ 已安装防大象会话守卫 Hook${args.strict ? '（STRICT 严格防缓存重建模式）' : ''}:\n  Script: ${res.hookPath}\n  Config: ${res.settingsPath}`
-          : `✓ Installed Elephant Session & Cache-Miss Guard Hook${args.strict ? ' (STRICT mode)' : ''}:\n  Script: ${res.hookPath}\n  Config: ${res.settingsPath}`
+          ? `✓ 已安装非阻塞阶梯守卫 Hook（180K/240K/+60K 轻提醒，永不拦人）:\n  Script: ${res.hookPath}\n  Config: ${res.settingsPath}`
+          : `✓ Installed non-blocking staircase Guard Hook (180K / 240K / +60K, zero prompt blocking):\n  Script: ${res.hookPath}\n  Config: ${res.settingsPath}`
       )
     );
     return;
@@ -388,9 +580,10 @@ async function main(): Promise<void> {
     const cureOpts = {
       homeDir,
       apply: args.apply,
-      strict: args.strict,
-      pruneZombies: args.pruneZombies,
+      strict: false,
+      shellDiet: args.shellDiet,
       noShellRewrite: args.noShellRewrite,
+      pruneZombies: args.pruneZombies,
       lang: args.lang,
     };
     const summary = executeCure(report, cureOpts);

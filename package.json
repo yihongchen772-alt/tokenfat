@@ -1,7 +1,7 @@
 {
   "name": "tokenfat",
-  "version": "0.5.0",
-  "description": "Diagnose AND cure AI coding context bloat. Zero-config local waste forensics, Token Nutrition Facts card, real-time Elephant Session Guard hook & painless /handoff for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
+  "version": "0.6.0",
+  "description": "Invisible context compression, lossless auto-compaction anchors, whole-folder/large-file smart digest, startup tax diet, and verified before-vs-after token savings for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
     "gemini-cli",

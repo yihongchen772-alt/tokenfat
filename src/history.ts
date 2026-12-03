@@ -23,35 +23,99 @@ export interface LiveSavingsSummary {
   rawTokensSaved: number;
   compoundedTokensSaved: number;
   estimatedUsdSaved: number;
+  lockfilesBlocked?: number;
+  shellTrims?: number;
+  anchorsSaved?: number;
+  anchorsRestored?: number;
 }
 
-export function readLiveActiveSavings(homeDir: string, windowDays = 30): LiveSavingsSummary | undefined {
+export interface ActiveSavingsBreakdown {
+  totalEvents: number;
+  lockfilesBlocked: number;
+  shellTrims: number;
+  anchorsSaved: number;
+  anchorsRestored: number;
+  rawTokensSaved: number;
+  compoundedTokensSaved: number;
+  estimatedUsdSaved: number;
+}
+
+export function readActiveSavingsSince(homeDir: string, sinceMs: number): ActiveSavingsBreakdown {
+  const empty: ActiveSavingsBreakdown = {
+    totalEvents: 0,
+    lockfilesBlocked: 0,
+    shellTrims: 0,
+    anchorsSaved: 0,
+    anchorsRestored: 0,
+    rawTokensSaved: 0,
+    compoundedTokensSaved: 0,
+    estimatedUsdSaved: 0,
+  };
   const p = path.join(homeDir, '.tokenfat', 'savings.jsonl');
-  if (!fs.existsSync(p)) return undefined;
-  const cutoff = Date.now() - windowDays * 86_400_000;
-  let eventsCount = 0;
+  if (!fs.existsSync(p)) return empty;
+
+  let lockfilesBlocked = 0;
+  let shellTrims = 0;
+  let anchorsSaved = 0;
+  let anchorsRestored = 0;
+  let totalEvents = 0;
   let rawTokensSaved = 0;
+
   try {
     const lines = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean);
     for (const line of lines) {
       try {
-        const obj = JSON.parse(line) as { ts?: number; savedTokens?: number };
-        if ((obj.ts ?? 0) >= cutoff && (obj.savedTokens ?? 0) > 0) {
-          eventsCount++;
-          rawTokensSaved += Number(obj.savedTokens || 0);
+        const obj = JSON.parse(line) as { ts?: number; kind?: string; savedTokens?: number };
+        if ((obj.ts ?? 0) < sinceMs) continue;
+        const kind = String(obj.kind ?? '');
+        const tok = Number(obj.savedTokens ?? 0);
+        if (kind === 'noise-file-block') lockfilesBlocked++;
+        else if (kind === 'shell-trim') shellTrims++;
+        else if (kind === 'compact-anchor') anchorsSaved++;
+        else if (kind === 'compact-anchor-restore') anchorsRestored++;
+
+        if (tok > 0) {
+          totalEvents++;
+          rawTokensSaved += tok;
         }
       } catch {
-        // ignore
+        // ignore bad line
       }
     }
   } catch {
-    return undefined;
+    return empty;
   }
-  if (eventsCount === 0) return undefined;
-  // Conservative 8-turn average compounding factor across a coding session at ~$0.50/M cache read + write
+
+  // Conservative 8-turn average compounding factor across a coding session
   const compoundedTokensSaved = rawTokensSaved * 8;
   const estimatedUsdSaved = (rawTokensSaved / 1_000_000) * 3.75 + (compoundedTokensSaved / 1_000_000) * 0.4;
-  return { eventsCount, rawTokensSaved, compoundedTokensSaved, estimatedUsdSaved };
+
+  return {
+    totalEvents,
+    lockfilesBlocked,
+    shellTrims,
+    anchorsSaved,
+    anchorsRestored,
+    rawTokensSaved,
+    compoundedTokensSaved,
+    estimatedUsdSaved,
+  };
+}
+
+export function readLiveActiveSavings(homeDir: string, windowDays = 30): LiveSavingsSummary | undefined {
+  const cutoff = Date.now() - windowDays * 86_400_000;
+  const b = readActiveSavingsSince(homeDir, cutoff);
+  if (b.totalEvents === 0 && b.anchorsSaved === 0 && b.anchorsRestored === 0) return undefined;
+  return {
+    eventsCount: b.totalEvents,
+    rawTokensSaved: b.rawTokensSaved,
+    compoundedTokensSaved: b.compoundedTokensSaved,
+    estimatedUsdSaved: b.estimatedUsdSaved,
+    lockfilesBlocked: b.lockfilesBlocked,
+    shellTrims: b.shellTrims,
+    anchorsSaved: b.anchorsSaved,
+    anchorsRestored: b.anchorsRestored,
+  };
 }
 
 export function getHistoryPath(homeDir: string): string {
@@ -87,7 +151,6 @@ export function recordHistoryAndCompare(
   if (report.isDemo || report.totalSessions === 0) return undefined;
 
   const history = readHistory(homeDir);
-  // Find the earliest snapshot at least 1 hour ago, or most recent prior snapshot if different day
   const now = Date.now();
   let baseline: HistorySnapshot | undefined;
   for (let i = history.length - 1; i >= 0; i--) {
@@ -107,7 +170,6 @@ export function recordHistoryAndCompare(
     grade: report.grade,
   };
 
-  // Avoid spamming identical snapshots within 10 minutes
   const last = history[history.length - 1];
   const lastTs = last ? Date.parse(last.timestamp) : 0;
   if (!last || now - lastTs > 10 * 60 * 1000) {

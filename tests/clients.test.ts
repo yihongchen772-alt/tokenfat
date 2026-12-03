@@ -95,30 +95,40 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
       );
       expect(outLoop).toEqual({});
 
-      // 180K idle 10m + short prompt on invocationNum: 1 -> terminationBehavior: "terminate"
+      // 180K idle 10m + short prompt on invocationNum: 1 -> NEVER terminates/blocks!
+      const freshTranscript = path.join(tmpDir, 'transcript2.jsonl');
       fs.writeFileSync(
-        transcript,
+        freshTranscript,
         JSON.stringify({
           type: 'PLANNER_RESPONSE',
           created_at: new Date(now - 10 * 60_000).toISOString(),
           input_tokens: 5_000,
-          cache_read_tokens: 175_000,
+          cache_read_tokens: 185_000,
           output_tokens: 300,
         }) + '\n'
       );
-      const outBlock = JSON.parse(
+      const outNoBlock = JSON.parse(
         execFileSync(process.execPath, [hookFile], {
-          input: JSON.stringify({ invocationNum: 1, transcriptPath: transcript, lastUserInput: 'continue' }),
+          input: JSON.stringify({ invocationNum: 1, transcriptPath: freshTranscript, lastUserInput: 'continue' }),
           encoding: 'utf8',
         })
       );
-      expect(outBlock.terminationBehavior).toBe('terminate');
-      expect(outBlock.injectSteps[0].errorMessage.userMessage).toContain('180K');
+      expect(outNoBlock.terminationBehavior).toBeUndefined();
+      expect(outNoBlock.injectSteps[0].systemMessage.metadata.user_markdown).toContain('190K');
 
-      // Same short prompt on invocationNum: 2 (after a >5m slow tool!) MUST NOT terminate mid-task!
+      // Same milestone again on next turn -> deduplicated cleanly (silent)!
+      const outDedup = JSON.parse(
+        execFileSync(process.execPath, [hookFile], {
+          input: JSON.stringify({ invocationNum: 1, transcriptPath: freshTranscript, lastUserInput: 'continue' }),
+          encoding: 'utf8',
+        })
+      );
+      expect(outDedup).toEqual({});
+
+      // Secondary tool-loop invocation (invocationNum: 2) MUST be silent!
       const outNoMidAbort = JSON.parse(
         execFileSync(process.execPath, [hookFile], {
-          input: JSON.stringify({ invocationNum: 2, transcriptPath: transcript, lastUserInput: 'continue' }),
+          input: JSON.stringify({ invocationNum: 2, transcriptPath: freshTranscript, lastUserInput: 'continue' }),
           encoding: 'utf8',
         })
       );

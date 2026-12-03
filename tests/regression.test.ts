@@ -161,11 +161,13 @@ describe('v0.5.0 Regression & Safety Suite', () => {
     }
   });
 
-  it('PreToolUse preserves `cd &&` outside subshell, skips binary files, respects explicit limit, and matches npm ERR! / TS2322:', () => {
+  it('PreToolUse preserves `cd &&` outside subshell with --shell-diet, leaves real large files & binaries untouched, and matches npm ERR! / TS2322:', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-pretool-edge-'));
     try {
       fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
-      const { trimExecPath, claudeToolHookPath, agyToolHookPath } = installToolDietHooks(tmpHome);
+      const { trimExecPath, claudeToolHookPath, agyToolHookPath } = installToolDietHooks(tmpHome, {
+        enableShellRewrite: true,
+      });
 
       // 1. `cd /tmp/app && npm test` keeps `cd /tmp/app &&` OUTSIDE trim-exec so persistent cwd works!
       const cdOut = JSON.parse(
@@ -176,7 +178,7 @@ describe('v0.5.0 Regression & Safety Suite', () => {
       );
       expect(cdOut.hookSpecificOutput.updatedInput.command).toMatch(/^cd \/tmp\/app && /);
 
-      // 2. Explicit limit: 500 is NEVER shrunk down to 200; binary .png/.svg >250KB is NEVER capped!
+      // 2. Real large user files (>250KB), binaries, and explicit ranges ALL pass through untouched!
       const bigTxt = path.join(tmpHome, 'big.txt');
       const bigPng = path.join(tmpHome, 'hero.png');
       const bigSvg = path.join(tmpHome, 'diagram.svg');
@@ -204,16 +206,14 @@ describe('v0.5.0 Regression & Safety Suite', () => {
       );
       expect(svgAgy.overwrite).toBeUndefined();
 
-      // 3. Relative path resolved via event.cwd
-      const relOut = JSON.parse(
-        execFileSync(process.execPath, [claudeToolHookPath], {
-          input: JSON.stringify({ cwd: tmpHome, tool_name: 'Read', tool_input: { file_path: 'big.txt' } }),
-          encoding: 'utf8',
-        })
-      );
-      expect(relOut.hookSpecificOutput.updatedInput.limit).toBe(200);
+      // 3. Relative path to a real large file via event.cwd passes untouched too!
+      const relOut = execFileSync(process.execPath, [claudeToolHookPath], {
+        input: JSON.stringify({ cwd: tmpHome, tool_name: 'Read', tool_input: { file_path: 'big.txt' } }),
+        encoding: 'utf8',
+      });
+      expect(relOut.trim()).toBe('');
 
-      // 4. trim-exec preserves `npm ERR!` and `TS2322:` lines!
+      // 4. trim-exec preserves `npm ERR!` and `TS2322:` lines + Error Line Indexing!
       const errCmd = `node -e 'for(let i=1;i<=200;i++){ if(i===80) console.log("npm ERR! code ELIFECYCLE"); else if(i===120) console.log("src/a.ts(5,1): TS2322: Type number is not assignable"); else console.log("line " + i + " " + "z".repeat(35)); } process.exit(2);'`;
       const b64 = Buffer.from(errCmd, 'utf8').toString('base64');
       const res = spawnSync(process.execPath, [trimExecPath, '--b64', b64], { encoding: 'utf8' });
@@ -320,9 +320,13 @@ describe('v0.5.0 Regression & Safety Suite', () => {
     );
     expect(evalBypass.action).toBe('allow');
 
-    // Antigravity guard defaults to English unless lang: 'zh'
-    expect(buildAntigravityGuardHookScript(undefined, 'en')).toContain('Blocked high-cost cache rebuild');
-    expect(buildAntigravityGuardHookScript(undefined, 'zh')).toContain('已拦截高危缓存重建');
+    // Antigravity guard defaults to English unless lang: 'zh' and NEVER emits terminationBehavior
+    const agyEn = buildAntigravityGuardHookScript(undefined, 'en');
+    const agyZh = buildAntigravityGuardHookScript(undefined, 'zh');
+    expect(agyEn).toContain('lossless anchor');
+    expect(agyEn).not.toContain('terminationBehavior');
+    expect(agyZh).toContain('无损锚点');
+    expect(agyZh).not.toContain('terminationBehavior');
 
     // Secret scanner: catches JSON colon secrets, ignores ${VAR} placeholders
     const leaks = scanFileForSecrets(
@@ -370,8 +374,8 @@ describe('v0.5.0 Regression & Safety Suite', () => {
           encoding: 'utf8',
         })
       );
-      expect(out.hookSpecificOutput.additionalContext).toContain('CRITICAL');
       expect(out.hookSpecificOutput.additionalContext).toContain('230K');
+      expect(out.hookSpecificOutput.additionalContext).toContain('/compact');
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }

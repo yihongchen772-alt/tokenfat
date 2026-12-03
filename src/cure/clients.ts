@@ -95,31 +95,35 @@ function buildTokenfatSkillMd(cliPath: string | undefined, lang: Lang = 'en'): s
   return `---
 name: tokenfat
 description: >-
-  Diagnose and cure AI coding token waste across Claude Code, Antigravity, Codex,
-  Gemini CLI, OpenCode, and Cursor. Use when the user asks to check token usage,
-  audit context fat/waste, generate a Token Nutrition Facts card, or slim down context.
+  Invisible context compression, whole-folder & large-file smart digest, lossless
+  compaction anchors, startup tax audit, and before-vs-after savings across Claude Code,
+  Antigravity, Codex, Gemini CLI, OpenCode, and Cursor. Use when auditing token usage,
+  digesting large folders/files, refreshing compaction anchors, or checking savings.
 ---
 
-# tokenfat — Context Fat Autopsy & Active Diet Skill
+# tokenfat — Smart Digest, Lossless Anchors & Context Diet Skill
 
 <!-- installed by tokenfat -->
 
-When the user asks to audit token spend, check waste/fat, export a Nutrition Facts card, or optimize context:
-
-1. If the \`tokenfat\` MCP server tools (\`tokenfat_audit\`, \`tokenfat_cure_plan\`, \`tokenfat_export_card\`) are available, call them directly!
-2. Otherwise run the local zero-network CLI:
+1. **Whole-folder & large-file inspection (NEVER refuse or skip)**:
+   - When the user asks to read a whole folder or a large file, call MCP tool \`tokenfat_digest\` (or run \`${runCmd} --digest <path>\`) first to get a complete line-indexed structural map at ~10x fewer tokens, then read exact needed sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
+2. **Forensic token audit & startup tax**:
+   - If MCP tools (\`tokenfat_audit\`, \`tokenfat_digest\`, \`tokenfat_anchor\`, \`tokenfat_cure_plan\`, \`tokenfat_export_card\`) are available, call them directly!
+   - Otherwise run the local zero-network CLI:
+     \`\`\`bash
+     ${runCmd}${langFlag} --redact
+     \`\`\`
+3. **Verified Before-vs-After savings & health**:
    \`\`\`bash
-   ${runCmd}${langFlag} --redact
+   ${runCmd}${langFlag} --compare
+   ${runCmd}${langFlag} --status
    \`\`\`
-3. For a shareable PNG Nutrition Facts card:
+4. **Lossless session anchor & shareable Nutrition Facts card**:
    \`\`\`bash
+   ${runCmd} --anchor
    ${runCmd}${langFlag} --redact --card ~/tokenfat-card.png
    \`\`\`
-4. For the personalized cure / diet plan preview:
-   \`\`\`bash
-   ${runCmd}${langFlag} --cure
-   \`\`\`
-5. Always summarize the top 2–3 actionable waste drivers clearly (Elephant Sessions >180K, Cache Miss spikes, Tool Output Compounding Bombs, Zombie MCPs/Skills).
+5. Always highlight concrete, 0-risk savings first (Startup Tax from 0-call Zombie MCPs/Skills, Elephant Sessions >180K, Tool Compounding Bombs, Cache Miss spikes).
 `;
 }
 
@@ -151,18 +155,20 @@ const ANTIGRAVITY_HYGIENE_RULE_MD = `# Context Hygiene (managed by tokenfat)
 
 <!-- installed by tokenfat -->
 
-To prevent Context Rot and token compounding waste across long conversations:
-- **Avoid log compounding bombs**: Never dump full verbose test/build logs or massive directory trees into the main conversation; pipe verbose commands through \`| tail -n 60\` or show failing lines only.
-- **Isolate heavy exploration**: Delegate web browsing, broad codebase research, and reading massive files to subagents so raw payloads stay out of the main context window.
-- **Skip noise files**: Avoid reading lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`), build bundles (\`dist/\`, \`build/\`), or giant logs directly.
-- **Prevent Elephant Sessions**: When a conversation grows long or switches tasks, proactively suggest using the \`handoff\` skill (\`.tokenfat-handoff.md\`) and starting a fresh chat.
+To prevent Context Rot and token compounding waste while fully supporting large-file and whole-folder tasks:
+- **Large files & whole folders (NEVER refuse or skip)**: When the user asks to inspect a whole folder or a large file, start with \`tokenfat_digest\` (or \`npx tokenfat --digest <path>\`) for a complete line-indexed map at ~10x fewer tokens, then read exact target sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
+- **Avoid log compounding bombs**: Never dump full verbose test/build logs into the main conversation; pipe verbose commands through \`| tail -n 60\` or show failing lines only.
+- **Skip machine-generated junk**: Avoid full-reading lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`Cargo.lock\`) or minified bundles/sourcemaps (\`*.min.js\`, \`*.map\`).
+- **Prevent Elephant Sessions**: When a conversation grows long or switches tasks, suggest \`handoff\` (\`.tokenfat-handoff.md\`) + a fresh chat (or \`/compact\` with auto-anchor).
 `;
 
 /**
  * Generates Antigravity's native PreInvocation Hook (~/.tokenfat/agy-guard-hook.mjs).
- * - Checks `invocationNum > 1` so it ONLY fires on the first model invocation of a user turn
- *   (preventing mid-turn multi-banner spam and mid-task `--strict` aborts after slow tools!).
- * - Respects `lang` (`en` default, `zh` for Chinese).
+ * v0.6.0:
+ * - ZERO prompt blocking (NEVER returns terminationBehavior: 'terminate').
+ * - Strictly checks `invocationNum === 1` so it NEVER fires mid-turn during tool loops.
+ * - Staircase deduplication in ~/.tokenfat/guard-state.json (180K, 240K, +60K; auto-resets <120K).
+ * - Silently refreshes deterministic session anchor at 150K/180K/240K (+60K) with 0 model tokens.
  * - Uses Antigravity's `metadata.user_markdown` (`systemMessage: ""`) for ZERO extra model tokens!
  */
 export function buildAntigravityGuardHookScript(
@@ -170,12 +176,25 @@ export function buildAntigravityGuardHookScript(
   lang: Lang = 'en'
 ): string {
   const isZh = lang === 'zh';
+  const safeConfig = {
+    warnTokens: config.warnTokens || 180_000,
+    critTokens: config.critTokens || 240_000,
+    stepTokens: config.stepTokens || 60_000,
+    resetTokens: config.resetTokens ?? 120_000,
+    anchorTokens: config.anchorTokens ?? 150_000,
+  };
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure for Antigravity PreInvocation (100% local, <5ms, 0 model tokens!)
+// Installed by tokenfat --cure for Antigravity PreInvocation (Staircase Guard + Silent Anchor Refresh, 0 model tokens, NEVER blocks prompts)
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const CONFIG = ${JSON.stringify(config)};
+const CONFIG = ${JSON.stringify(safeConfig)};
 const IS_ZH = ${JSON.stringify(isZh)};
+const TOKENFAT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const STATE_FILE = path.join(TOKENFAT_DIR, 'guard-state.json');
+const ANCHORS_DIR = path.join(TOKENFAT_DIR, 'anchors');
+const ANCHOR_MODULE = path.join(TOKENFAT_DIR, 'compact-anchor.mjs');
 
 function readTail(filePath, maxBytes) {
   const st = fs.statSync(filePath);
@@ -193,7 +212,6 @@ function readTail(filePath, maxBytes) {
 function scanPlanner(tailText) {
   const lines = tailText.split('\\n');
   let lastCtx = 0;
-  let lastTs = 0;
   for (const line of lines) {
     if (!line || line[0] !== '{') continue;
     let obj;
@@ -201,11 +219,41 @@ function scanPlanner(tailText) {
     if (obj.type === 'PLANNER_RESPONSE') {
       const ctx = Number(obj.input_tokens || 0) + Number(obj.cache_read_tokens || 0);
       if (ctx > 0) lastCtx = ctx;
-      const ts = typeof obj.created_at === 'string' ? Date.parse(obj.created_at) : 0;
-      if (ts > 0) lastTs = ts;
     }
   }
-  return { lastCtx, lastTs };
+  return lastCtx;
+}
+
+function computeReminderMilestone(ctx) {
+  if (ctx < CONFIG.warnTokens) return 0;
+  if (ctx < CONFIG.critTokens) return CONFIG.warnTokens;
+  return CONFIG.critTokens + Math.floor((ctx - CONFIG.critTokens) / CONFIG.stepTokens) * CONFIG.stepTokens;
+}
+
+function computeAnchorMilestone(ctx) {
+  if (ctx < CONFIG.anchorTokens) return 0;
+  const rem = computeReminderMilestone(ctx);
+  return rem > 0 ? rem : CONFIG.anchorTokens;
+}
+
+function readState() {
+  try {
+    if (!fs.existsSync(STATE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeState(state) {
+  try {
+    const entries = Object.entries(state)
+      .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+      .slice(0, 100);
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(Object.fromEntries(entries), null, 2) + '\\n', 'utf8');
+  } catch {}
 }
 
 let raw = '';
@@ -214,8 +262,7 @@ try { raw = fs.readFileSync(0, 'utf8'); } catch { process.stdout.write('{}'); pr
 let event = {};
 try { event = JSON.parse(raw || '{}'); } catch { process.stdout.write('{}'); process.exit(0); }
 
-// CRITICAL: Only gate/warn on the FIRST invocation of a user turn!
-// Prevents spamming banners on every tool loop AND prevents terminating mid-task after a >5m tool call.
+// CRITICAL: Only run on the FIRST invocation of a user turn!
 if (typeof event.invocationNum === 'number' && event.invocationNum > 1) {
   process.stdout.write('{}');
   process.exit(0);
@@ -233,56 +280,83 @@ if (/handoff|\\/clear|\\/compact|^!/i.test(prompt.trim())) {
 }
 
 let lastCtx = 0;
-let lastTs = 0;
 try {
   const first = readTail(transcriptPath, 262144);
-  ({ lastCtx, lastTs } = scanPlanner(first.text));
+  lastCtx = scanPlanner(first.text);
   if (lastCtx === 0 && first.truncated) {
     const wider = readTail(transcriptPath, 2 * 1024 * 1024);
-    ({ lastCtx, lastTs } = scanPlanner(wider.text));
+    lastCtx = scanPlanner(wider.text);
   }
 } catch {
   process.stdout.write('{}');
   process.exit(0);
 }
 
-const idleMin = lastTs > 0 && Date.now() > lastTs ? Math.round(((Date.now() - lastTs) / 60000) * 10) / 10 : 0;
-const k = Math.round(lastCtx / 1000);
-const trimmed = prompt.trim();
-const isShort = trimmed.length > 0 && trimmed.length <= 28;
+const sessionKey = path.resolve(transcriptPath);
+const state = readState();
+const prev = state[sessionKey] && typeof state[sessionKey] === 'object' ? state[sessionKey] : { lastNotified: 0, lastAnchor: 0 };
 
-if (CONFIG.strictCacheBlock && lastCtx >= CONFIG.warnTokens && idleMin >= CONFIG.ttlMinutes && isShort) {
-  const msg = IS_ZH
-    ? \`⚡ [tokenfat guard] 已拦截高危缓存重建（当前上下文 \${k}K，已静置 \${idleMin} 分钟）。建议先说“做个 handoff”再开新对话；如坚持发送请在句首加 !\`
-    : \`⚡ [tokenfat guard] Blocked high-cost cache rebuild (\${k}K context, idle \${idleMin}m). Run handoff and open a fresh chat, or prefix your prompt with "!" to send anyway.\`;
-  process.stdout.write(JSON.stringify({
-    injectSteps: [{ errorMessage: { userMessage: msg } }],
-    terminationBehavior: 'terminate'
-  }));
+// Auto-reset staircase when context drops below resetTokens (e.g. after /compact)
+if (lastCtx < CONFIG.resetTokens) {
+  if ((prev.lastNotified || 0) > 0 || (prev.lastAnchor || 0) > 0) {
+    state[sessionKey] = { lastNotified: 0, lastAnchor: 0, updatedAt: Date.now() };
+    writeState(state);
+  }
+  process.stdout.write('{}');
   process.exit(0);
 }
 
-if (lastCtx >= CONFIG.critTokens) {
-  const md = IS_ZH
-    ? \`> 🔴 **tokenfat 守卫提醒**：当前对话上下文已达 **\${k}K Token**（大象会话区，容易变慢/变蠢）。建议先说一句 **「做个 handoff」** 生成 35 行交接文档，再开新对话继续！\`
-    : \`> 🔴 **tokenfat guard**: Session context reached **\${k}K tokens** (Elephant Session / Context Rot zone). Say **"handoff"** to save a 35-line snapshot and resume in a fresh chat.\`;
-  process.stdout.write(JSON.stringify({
-    injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: md } } }]
-  }));
-  process.exit(0);
+const reminderMilestone = computeReminderMilestone(lastCtx);
+const anchorMilestone = computeAnchorMilestone(lastCtx);
+let stateChanged = false;
+let nextNotified = Number(prev.lastNotified || 0);
+let nextAnchor = Number(prev.lastAnchor || 0);
+
+// Silent zero-token deterministic anchor refresh at 150K / 180K / 240K (+60K)
+if (anchorMilestone > nextAnchor) {
+  nextAnchor = anchorMilestone;
+  stateChanged = true;
+  if (fs.existsSync(ANCHOR_MODULE)) {
+    try {
+      const mod = await import(pathToFileURL(ANCHOR_MODULE).href);
+      if (typeof mod.refreshAnchorFromTranscript === 'function') {
+        mod.refreshAnchorFromTranscript({
+          transcriptPath,
+          sessionId: typeof event.conversationId === 'string' ? event.conversationId : '',
+          cwd: typeof event.cwd === 'string' ? event.cwd : '',
+          anchorsDir: ANCHORS_DIR,
+          logEvent: false,
+        });
+      }
+    } catch {}
+  }
 }
 
-if (lastCtx >= CONFIG.warnTokens) {
-  const md = IS_ZH
-    ? \`> 🟡 **tokenfat 守卫提醒**：当前对话上下文已达 **\${k}K Token**。切换小任务时建议先 **「做个 handoff」** 再开新对话保持丝滑。\`
-    : \`> 🟡 **tokenfat guard**: Session context is **\${k}K tokens**. Consider a quick **"handoff"** + fresh chat before starting a new sub-task.\`;
-  process.stdout.write(JSON.stringify({
-    injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: md } } }]
-  }));
-  process.exit(0);
+let output = '{}';
+// Staircase deduplicated 0-token user_markdown reminder ONLY when crossing 180K, 240K, +60K
+if (reminderMilestone > nextNotified) {
+  nextNotified = reminderMilestone;
+  stateChanged = true;
+  const k = Math.round(lastCtx / 1000);
+  const isCritical = lastCtx >= CONFIG.critTokens;
+  const md = isCritical
+    ? (IS_ZH
+      ? \`> 🔴 **tokenfat 提醒**：当前上下文已突破 **\${k}K Token**（已静默刷新无损锚点）。建议说 **「做个 handoff」** 或新开对话保持回答精准高速。\`
+      : \`> 🔴 **tokenfat**: Session context crossed **\${k}K tokens** (lossless anchor refreshed). Consider saying **"handoff"** or starting a fresh chat to keep reasoning sharp.\`)
+    : (IS_ZH
+      ? \`> 🟡 **tokenfat 提醒**：当前上下文已达 **\${k}K Token**（已静默保存无损锚点）。切换新子任务时建议 **「做个 handoff」** 开新对话。\`
+      : \`> 🟡 **tokenfat**: Session context crossed **\${k}K tokens** (lossless anchor saved). Consider a quick **"handoff"** + fresh chat before switching tasks.\`);
+  output = JSON.stringify({
+    injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: md } } }],
+  });
 }
 
-process.stdout.write('{}');
+if (stateChanged) {
+  state[sessionKey] = { lastNotified: nextNotified, lastAnchor: nextAnchor, updatedAt: Date.now() };
+  writeState(state);
+}
+
+process.stdout.write(output);
 process.exit(0);
 `;
 }

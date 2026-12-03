@@ -1,39 +1,35 @@
 ---
 name: tokenfat
-description: Audit local AI coding agent token waste (Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode, Cursor), expose compounding tool bombs, cache misses, fattest sessions, zombie MCPs, and apply reversible context diet fixes.
+description: Zero-friction context compression & token waste forensics across Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode, and Cursor. Provides whole-folder/large-file structural digests (tokenfat_digest), lossless compaction anchors (tokenfat_anchor), startup tax audits, and verified before/after savings.
 ---
 
-# tokenfat — Context Fat Autopsy & Diet Skill
+# tokenfat — Zero-Friction Context Compression & Autopsy Skill
 
-Use this skill when the user wants to understand why their AI coding agent is burning too many tokens, experiencing context rot, or wants to trim bloated rules, MCPs, and ignored files.
+Use this skill when the user wants to save tokens in long sessions, inspect a large folder or huge file without blowing up context, prepare a lossless `/compact` or `/handoff` anchor, or audit token waste.
 
 ## Instructions
 
-1. Run a zero-network, read-only local forensic autopsy first:
+1. **Reading a whole folder or a large file (NEVER refuse or skip user-requested reads!)**:
+   - Start with `tokenfat_digest` MCP tool (or `npx tokenfat --digest <path>`) to get a complete, line-indexed skeleton map at 5×–15× lower token cost.
+   - Then read exact line ranges in full as needed, or delegate full-text deep reads to a subagent so 100% of the content is covered without dumping 150K raw tokens permanently into the main chat.
+
+2. **Lossless compaction or fresh-chat handoff**:
+   - Call `tokenfat_anchor` MCP tool (or `npx tokenfat --anchor`) to pull deterministic hard facts (modified files, recent command errors, explicit user constraints, git status) in `<=35` lines before running `/compact` or writing `.tokenfat-handoff.md`.
+
+3. **Run a zero-network local forensic autopsy**:
    ```bash
    npx tokenfat --days 30
    ```
-   (Add `--zh` if the user speaks Chinese, `--agent claude,antigravity` to scope to specific tools, or `--status` to check active guard hooks & live savings.)
+   (Add `--zh` for Chinese, `--compare` for real Before-vs-After proof, or `--status` to check active `PreCompact`/`SessionStart` hooks and live savings.)
 
-2. Inspect the top waste drivers reported:
-   - **Top Fattest Sessions**: Highlight specific sessions that blew past 180K context.
-   - **Tool Output Compounding Bombs**: Check which commands (`npm test`, etc.) or noise files (`package-lock.json`, build logs) are carried across many turns.
-   - **Cache Miss Penalties**: Identify TTL expirations and expensive single prompts.
-   - **Zombie MCPs & Unused Skills**: Highlight servers/skills configured with 0 calls over the lookback window.
-   - **Secret Leaks**: If `.claude/settings.local.json` flags plaintext credentials, alert the user immediately without printing raw secrets.
-
-3. Preview the full Active Cure Suite (Guard Hook + PreToolUse Auto-Diet + `/handoff` + Context Hygiene + MCP) before modifying files:
+4. **Preview and install the zero-friction compression suite** (only after user confirmation; 100% reversible via `npx tokenfat --uncure`; never blocks prompts or truncates real large files):
    ```bash
    npx tokenfat --cure
-   ```
-
-4. Only after user confirmation, install the treatment cleanly (detected clients only, 100% reversible via `npx tokenfat --uncure`):
-   ```bash
    npx tokenfat --cure --apply
    ```
-   (Add `--strict` to block accidental short throwaway prompts on expired >150K caches, `--no-shell-rewrite` to install file-shield only without wrapping Bash commands, or `--prune-zombies` to safely archive 0-call unused skills.)
+   (Optional: add `--shell-diet` for opt-in error-indexed shell log trimming, or `--prune-zombies` to safely archive 0-call unused skills.)
 
-5. If the user wants a shareable scorecard or interactive drill-down, run:
+5. **Shareable card or offline HTML drill-down**:
    ```bash
    npx tokenfat --card tokenfat-card.png --redact
    npx tokenfat --html tokenfat-report.html

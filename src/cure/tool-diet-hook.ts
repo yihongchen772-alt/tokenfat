@@ -5,7 +5,7 @@ import { formatNodeHookCommand } from './guard-hook.js';
 
 /**
  * Pure predicate deciding whether a shell command is a safe, known-verbose command
- * eligible for automatic output dieting (preserving exact exit code + saving full log to /tmp).
+ * eligible for opt-in (`--shell-diet`) output dieting (preserving exact exit code + saving full log to /tmp).
  *
  * Strict safety rules:
  * - NEVER rewrites pipes, redirects, heredocs, command substitutions, semicolons, ORs, or backgrounding.
@@ -51,7 +51,8 @@ export function shouldAutoDietCommand(rawCommand: string): boolean {
   );
 }
 
-const NOISE_FILE_REGEX = /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
+const NOISE_FILE_REGEX =
+  /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
 
 export function isNoiseLockOrBundleFile(filePath: string): boolean {
   return NOISE_FILE_REGEX.test(filePath.trim());
@@ -60,13 +61,13 @@ export function isNoiseLockOrBundleFile(filePath: string): boolean {
 /**
  * Generates ~/.tokenfat/trim-exec.mjs:
  * Runs the exact base64-encoded shell command in the user's shell, preserves its EXACT exit code,
- * passes small outputs through 100% verbatim, and smart-trims giant outputs (>80 lines or >6000 chars)
- * while saving the full raw log to /tmp/tokenfat-logs/ and recording live token savings.
+ * passes small outputs through 100% verbatim, smart-trims giant outputs (>80 lines or >6000 chars)
+ * with exact 1-based Error Line Indexing, saves the full raw log to /tmp/tokenfat-logs/, and records live savings.
  */
 export function buildTrimExecScript(homeDir: string): string {
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Auto-Diet Shell Wrapper: exact exit code, full log saved to /tmp)
+// Installed by tokenfat --cure (Opt-in --shell-diet Trimmer: exact exit code, Error Line Indexing, full log saved to /tmp)
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,28 +123,38 @@ try {
   fs.writeFileSync(logPath, combined, 'utf8');
 } catch {}
 
-// Smart digest: top 15 lines + unique error/fail lines (+1 context line each, up to 30 lines) + last 45 lines
-const head = lines.slice(0, 15);
-const middle = lines.slice(15, Math.max(15, lines.length - 45));
-const tail = lines.slice(Math.max(15, lines.length - 45));
-
-// Fixed regex: matches npm ERR!, TS2322:, Error, FAIL, Exception, Traceback, panic, fatal, assert cleanly!
+// Build full Error Line Index (exact 1-based line numbers in raw log file)
 const ERR_REGEX = /(?:\\b(?:error|fail|failed|exception|traceback|panic|fatal|assert)\\b|\\bTS\\d{4}:|\\bERR!)/i;
+const allErrorLineNums = [];
+for (let i = 0; i < lines.length; i++) {
+  if (ERR_REGEX.test(lines[i])) {
+    allErrorLineNums.push(i + 1);
+  }
+}
+
+// Smart digest: top 15 lines + unique error/fail lines (+1 context line each, up to 30 lines) + last 45 lines
+const headEnd = 15;
+const tailStart = Math.max(headEnd, lines.length - 45);
+const head = lines.slice(0, headEnd);
+const middle = lines.slice(headEnd, tailStart);
+const tail = lines.slice(tailStart);
+
 const errorLines = [];
 const seenErr = new Set();
 for (let i = 0; i < middle.length; i++) {
   const l = middle[i];
+  const rawLineNo = headEnd + i + 1;
   if (ERR_REGEX.test(l)) {
     const k = l.trim().slice(0, 100);
     if (k && !seenErr.has(k)) {
       seenErr.add(k);
-      errorLines.push(l);
+      errorLines.push(\`[L\${rawLineNo}] \${l}\`);
       // Keep 1 trailing context line (often holds expected/actual or file:line)
       if (i + 1 < middle.length && middle[i + 1].trim() && errorLines.length < 30) {
         const nextK = middle[i + 1].trim().slice(0, 100);
         if (!seenErr.has(nextK)) {
           seenErr.add(nextK);
-          errorLines.push(middle[i + 1]);
+          errorLines.push(\`[L\${rawLineNo + 1}] \${middle[i + 1]}\`);
         }
       }
       if (errorLines.length >= 30) break;
@@ -188,7 +199,14 @@ try {
   );
 } catch {}
 
-const footer = \`\\n[tokenfat auto-diet: trimmed \${lines.length} lines (\${(rawChars / 1000).toFixed(1)}K chars) -> ~\${pct}% smaller (saved ~\${savedTokens} tok). Full log: \${logPath || 'unavailable'}]\\n\`;
+let errorIndexPart = '';
+if (allErrorLineNums.length > 0) {
+  const shown = allErrorLineNums.slice(0, 12).join(', ');
+  const extra = allErrorLineNums.length > 12 ? \` (+\${allErrorLineNums.length - 12} more)\` : '';
+  errorIndexPart = \`Errors at raw lines: \${shown}\${extra} · \`;
+}
+
+const footer = \`\\n[tokenfat auto-diet: trimmed \${lines.length} lines (\${(rawChars / 1000).toFixed(1)}K chars) -> ~\${pct}% smaller (saved ~\${savedTokens} tok). \${errorIndexPart}Full log (\${lines.length.toLocaleString('en-US')} lines): \${logPath || 'unavailable'}]\\n\`;
 process.stdout.write(digest + footer);
 process.exit(exitCode);
 `;
@@ -197,8 +215,6 @@ process.exit(exitCode);
 function buildSharedMatcherInlineCode(): string {
   return `
 const NOISE_FILE_REGEX = /(?:^|[/\\\\])(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|Cargo\\.lock|poetry\\.lock|composer\\.lock|Gemfile\\.lock|.*\\.min\\.(?:js|css)|.*\\.js\\.map|.*\\.css\\.map)$/i;
-const BINARY_MEDIA_REGEX = /\\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|svg|avif|heic|pdf|mp4|mov|webm|mp3|wav|m4a|zip|tar|gz|bz2|xz|7z|rar|dmg|iso|woff2?|ttf|otf|sqlite3?|db|docx?|xlsx?|pptx?|parquet|wasm|exe|dll|so|dylib|jar|pyc|class)$/i;
-const HUGE_FILE_BYTES = 250 * 1024;
 
 function splitLeadingCd(rawCommand) {
   const cmd = String(rawCommand || '').trim();
@@ -244,8 +260,11 @@ function resolveEventPath(fp, eventCwd) {
 }
 
 /**
- * Generates ~/.tokenfat/claude-tool-diet.mjs (Claude Code PreToolUse hook for Bash + Read).
- * IMPORTANT: Omits `permissionDecision` on `updatedInput` so default permission checks work cleanly.
+ * Generates ~/.tokenfat/claude-tool-diet.mjs (Claude Code PreToolUse hook).
+ * v0.6.0:
+ * - NEVER truncates real source files, docs, JSON/CSV/SQL/logs, or folders (regardless of size!).
+ * - ONLY protects against accidental full reads of machine-generated lockfiles & minified bundles when no limit is set.
+ * - Bash shell rewriting is OPT-IN (`enableShellRewrite: true` via `--shell-diet`), preserving permissions.allow by default.
  */
 export function buildClaudeToolDietHookScript(
   homeDir: string,
@@ -254,9 +273,9 @@ export function buildClaudeToolDietHookScript(
 ): string {
   const trimExecPath = path.join(homeDir, '.tokenfat', 'trim-exec.mjs');
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
-  const enableShellRewrite = opts?.enableShellRewrite !== false;
+  const enableShellRewrite = opts?.enableShellRewrite === true;
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Claude Code PreToolUse Auto-Diet for Bash & Read)
+// Installed by tokenfat --cure (Claude Code PreToolUse Lockfile Guard${enableShellRewrite ? ' + Opt-in --shell-diet' : ''}; NEVER truncates real files!)
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -299,31 +318,16 @@ if (ENABLE_SHELL_REWRITE && toolName === 'Bash' && typeof toolInput.command === 
 
 if (toolName === 'Read' && typeof toolInput.file_path === 'string') {
   const fp = resolveEventPath(toolInput.file_path, eventCwd);
-  // Respect ANY explicit positive limit set by the agent (never shrink explicit ranges!)
   const hasExplicitLimit = typeof toolInput.limit === 'number' && toolInput.limit > 0;
 
+  // ONLY guard accidental full reads of machine-generated lockfiles & minified/sourcemap bundles.
+  // Real source files, large docs, JSON/CSV/SQL/logs, and folders ALWAYS pass through untouched!
   if (NOISE_FILE_REGEX.test(fp) && !hasExplicitLimit) {
     let kb = 0;
     try { kb = Math.round(fs.statSync(fp).size / 1024); } catch {}
     logSaving('noise-file-block', fp, Math.max(2000, Math.round((kb * 1024) / 3.8)));
-    process.stderr.write(\`[tokenfat auto-diet] Blocked full read of lockfile/bundle \${path.basename(fp)} (\${kb} KB). Use Grep or pass an explicit offset/limit.\\n\`);
+    process.stderr.write(\`[tokenfat] Blocked accidental full read of machine-generated lockfile/bundle \${path.basename(fp)} (\${kb} KB). Use Grep or pass an explicit offset/limit if you really need a slice.\\n\`);
     process.exit(2);
-  }
-
-  if (!hasExplicitLimit && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
-    try {
-      const st = fs.statSync(fp);
-      if (st.isFile() && st.size > HUGE_FILE_BYTES) {
-        const estSaved = Math.max(5000, Math.round((st.size - 16000) / 3.8));
-        logSaving('huge-file-cap', fp, estSaved);
-        process.stdout.write(JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            updatedInput: { ...toolInput, offset: toolInput.offset || 1, limit: 200 }
-          }
-        }));
-      }
-    } catch {}
   }
   process.exit(0);
 }
@@ -333,8 +337,11 @@ process.exit(0);
 }
 
 /**
- * Generates ~/.tokenfat/agy-tool-diet.mjs (Antigravity PreToolUse hook for run_command + read_file).
- * Uses Antigravity's official `overwrite` contract with `decision: "ask"` (respects Always Allow cache!).
+ * Generates ~/.tokenfat/agy-tool-diet.mjs (Antigravity PreToolUse hook).
+ * v0.6.0:
+ * - NEVER truncates real source files, docs, JSON/CSV/SQL/logs, or folders (regardless of size!).
+ * - ONLY protects against accidental full reads of machine-generated lockfiles & minified bundles when no EndLine is set.
+ * - Shell rewriting is OPT-IN (`enableShellRewrite: true` via `--shell-diet`).
  */
 export function buildAntigravityToolDietHookScript(
   homeDir: string,
@@ -343,9 +350,9 @@ export function buildAntigravityToolDietHookScript(
 ): string {
   const trimExecPath = path.join(homeDir, '.tokenfat', 'trim-exec.mjs');
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
-  const enableShellRewrite = opts?.enableShellRewrite !== false;
+  const enableShellRewrite = opts?.enableShellRewrite === true;
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Antigravity PreToolUse Auto-Diet for run_command & read_file)
+// Installed by tokenfat --cure (Antigravity PreToolUse Lockfile Guard${enableShellRewrite ? ' + Opt-in --shell-diet' : ''}; NEVER truncates real files!)
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -389,34 +396,19 @@ if (ENABLE_SHELL_REWRITE && name === 'run_command' && typeof args.CommandLine ==
 
 if (name === 'read_file' && typeof args.Path === 'string') {
   const fp = resolveEventPath(args.Path, eventCwd);
-  // Respect ANY explicit EndLine set by the agent
   const hasExplicitRange = typeof args.EndLine === 'number' && args.EndLine > 0;
 
+  // ONLY guard accidental full reads of machine-generated lockfiles & minified/sourcemap bundles.
+  // Real source files, large docs, JSON/CSV/SQL/logs, and folders ALWAYS pass through untouched!
   if (NOISE_FILE_REGEX.test(fp) && !hasExplicitRange) {
     let kb = 0;
     try { kb = Math.round(fs.statSync(fp).size / 1024); } catch {}
     logSaving('noise-file-block', fp, Math.max(2000, Math.round((kb * 1024) / 3.8)));
     process.stdout.write(JSON.stringify({
       decision: 'deny',
-      reason: \`[tokenfat auto-diet] Blocked full read of lockfile/bundle \${path.basename(fp)} (\${kb} KB). Specify a narrow StartLine/EndLine or search targeted lines.\`
+      reason: \`[tokenfat] Blocked accidental full read of machine-generated lockfile/bundle \${path.basename(fp)} (\${kb} KB). Specify StartLine/EndLine or search targeted lines.\`
     }));
     process.exit(0);
-  }
-
-  if (!hasExplicitRange && !BINARY_MEDIA_REGEX.test(fp) && fs.existsSync(fp)) {
-    try {
-      const st = fs.statSync(fp);
-      if (st.isFile() && st.size > HUGE_FILE_BYTES) {
-        const estSaved = Math.max(5000, Math.round((st.size - 16000) / 3.8));
-        logSaving('huge-file-cap', fp, estSaved);
-        const startLine = Number(args.StartLine) || 1;
-        process.stdout.write(JSON.stringify({
-          decision: 'ask',
-          overwrite: { StartLine: startLine, EndLine: startLine + 199 }
-        }));
-        process.exit(0);
-      }
-    } catch {}
   }
 }
 
@@ -436,11 +428,13 @@ export function installToolDietHooks(
   claudeToolHookPath: string;
   agyToolHookPath: string;
   claudeSettingsUpdated: boolean;
+  shellDietEnabled: boolean;
   skippedReason?: string;
 } {
   const tokenfatDir = path.join(homeDir, '.tokenfat');
   fs.mkdirSync(tokenfatDir, { recursive: true });
 
+  const enableShellRewrite = opts?.enableShellRewrite === true;
   const nodeBin = resolveStableNodeBin();
   const trimExecPath = path.join(tokenfatDir, 'trim-exec.mjs');
   const claudeToolHookPath = path.join(tokenfatDir, 'claude-tool-diet.mjs');
@@ -449,12 +443,12 @@ export function installToolDietHooks(
   fs.writeFileSync(trimExecPath, buildTrimExecScript(homeDir), { encoding: 'utf8', mode: 0o755 });
   fs.writeFileSync(
     claudeToolHookPath,
-    buildClaudeToolDietHookScript(homeDir, nodeBin, { enableShellRewrite: opts?.enableShellRewrite }),
+    buildClaudeToolDietHookScript(homeDir, nodeBin, { enableShellRewrite }),
     { encoding: 'utf8', mode: 0o755 }
   );
   fs.writeFileSync(
     agyToolHookPath,
-    buildAntigravityToolDietHookScript(homeDir, nodeBin, { enableShellRewrite: opts?.enableShellRewrite }),
+    buildAntigravityToolDietHookScript(homeDir, nodeBin, { enableShellRewrite }),
     { encoding: 'utf8', mode: 0o755 }
   );
 
@@ -476,7 +470,7 @@ export function installToolDietHooks(
         : [];
       const filtered = existingPre.filter((e) => !JSON.stringify(e).includes(CLAUDE_TOOL_MARKER));
       filtered.push({
-        matcher: opts?.enableShellRewrite === false ? 'Read' : 'Bash|Read',
+        matcher: enableShellRewrite ? 'Bash|Read' : 'Read',
         hooks: [
           {
             type: 'command',
@@ -492,7 +486,14 @@ export function installToolDietHooks(
     }
   }
 
-  return { trimExecPath, claudeToolHookPath, agyToolHookPath, claudeSettingsUpdated, skippedReason };
+  return {
+    trimExecPath,
+    claudeToolHookPath,
+    agyToolHookPath,
+    claudeSettingsUpdated,
+    shellDietEnabled: enableShellRewrite,
+    skippedReason,
+  };
 }
 
 export function uninstallToolDietHooks(homeDir: string): string[] {

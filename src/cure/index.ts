@@ -11,6 +11,10 @@ import {
 import { getSqliteEngineStatus, type SqliteEngineKind } from '../utils/sqlite.js';
 import { readLiveActiveSavings } from '../history.js';
 import {
+  renderBeforeAfterCompactLines,
+  type BeforeAfterComparison,
+} from '../auditors/before-after.js';
+import {
   applyDietPrescription,
   revertWorkspacePatches,
   type WorkspacePatchRecord,
@@ -22,6 +26,11 @@ import {
   uninstallClaudeGuardHook,
   type GuardConfig,
 } from './guard-hook.js';
+import {
+  installCompactAnchorHooks,
+  uninstallCompactAnchorHooks,
+  type AnchorInstallResult,
+} from './compact-anchor.js';
 import { installHandoffCommands, uninstallHandoffCommands } from './handoff-cmd.js';
 import { installGlobalHygieneRules, uninstallGlobalHygieneRules } from './hygiene-rules.js';
 import { archiveZombieSkills, restoreArchivedSkills } from './zombie-archive.js';
@@ -37,9 +46,13 @@ import { installToolDietHooks, uninstallToolDietHooks } from './tool-diet-hook.j
 export interface CureOptions {
   homeDir: string;
   apply: boolean;
-  strict: boolean;
-  pruneZombies: boolean;
+  /** @deprecated Kept for CLI backwards compatibility; v0.6.0 never blocks user prompts. */
+  strict?: boolean;
+  /** Opt-in live shell output trimming with Error Line Indexing (default: false to preserve permissions.allow). */
+  shellDiet?: boolean;
+  /** Backwards-compatible alias ensuring shell rewriting stays off. */
   noShellRewrite?: boolean;
+  pruneZombies: boolean;
   lang: Lang;
   warnTokens?: number;
   critTokens?: number;
@@ -48,11 +61,13 @@ export interface CureOptions {
 export interface CureExecutionSummary {
   applied: boolean;
   guardInstalled?: { hookPath: string; settingsPath: string; updated: boolean; skippedReason?: string };
+  compactAnchorInstalled?: AnchorInstallResult;
   toolDietInstalled?: {
     trimExecPath: string;
     claudeToolHookPath: string;
     agyToolHookPath: string;
     claudeSettingsUpdated: boolean;
+    shellDietEnabled: boolean;
     skippedReason?: string;
   };
   handoffCommands: string[];
@@ -63,24 +78,36 @@ export interface CureExecutionSummary {
   clientIntegrations?: ClientInstallResult;
 }
 
-interface InstallManifest {
+export interface InstallManifest {
+  installedAt: string;
   updatedAt: string;
+  shellDietEnabled: boolean;
   workspacePatches: WorkspacePatchRecord[];
   createdHygieneFiles: string[];
 }
 
-function getInstallManifestPath(homeDir: string): string {
+export function getInstallManifestPath(homeDir: string): string {
   return path.join(homeDir, '.tokenfat', 'install-manifest.json');
 }
 
-function readInstallManifest(homeDir: string): InstallManifest {
+export function readInstallManifest(homeDir: string): InstallManifest {
   const p = getInstallManifestPath(homeDir);
   const parsed = safeReadJsonObject(p);
   if (!parsed.ok || !parsed.exists) {
-    return { updatedAt: '', workspacePatches: [], createdHygieneFiles: [] };
+    return {
+      installedAt: '',
+      updatedAt: '',
+      shellDietEnabled: false,
+      workspacePatches: [],
+      createdHygieneFiles: [],
+    };
   }
+  const updatedAt = String(parsed.data.updatedAt ?? '');
+  const installedAt = String(parsed.data.installedAt ?? '') || updatedAt;
   return {
-    updatedAt: String(parsed.data.updatedAt ?? ''),
+    installedAt,
+    updatedAt,
+    shellDietEnabled: parsed.data.shellDietEnabled === true,
     workspacePatches: Array.isArray(parsed.data.workspacePatches)
       ? (parsed.data.workspacePatches as WorkspacePatchRecord[])
       : [],
@@ -128,16 +155,18 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
 
   // Snapshot which clients exist BEFORE installing anything so we never pollute uninstalled tools!
   const detected = detectInstalledClients(opts.homeDir);
-  const enableShellRewrite = !opts.noShellRewrite;
+  // Gentle by default: preserve Bash permissions.allow unless user explicitly opts in via --shell-diet
+  const enableShellRewrite = Boolean(opts.shellDiet && !opts.noShellRewrite);
   const warnings: string[] = [];
 
   const guardConfig: GuardConfig = {
     ...DEFAULT_GUARD_CONFIG,
     warnTokens: opts.warnTokens ?? DEFAULT_GUARD_CONFIG.warnTokens,
     critTokens: opts.critTokens ?? DEFAULT_GUARD_CONFIG.critTokens,
-    strictCacheBlock: opts.strict,
+    strictCacheBlock: false, // v0.6.0 NEVER blocks user prompts
   };
 
+  // 1. Non-blocking staircase guard hook (180K / 240K / +60K)
   const guardInstalled = installClaudeGuardHook(opts.homeDir, guardConfig, {
     onlyIfClaudeExists: true,
   });
@@ -145,6 +174,16 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
     warnings.push(guardInstalled.skippedReason);
   }
 
+  // 2. Lossless Auto-Compaction Anchor (PreCompact + SessionStart(compact) for Claude Code, script shared with Antigravity)
+  const compactAnchorInstalled =
+    detected.claudeCode || detected.antigravity
+      ? installCompactAnchorHooks(opts.homeDir, { onlyIfClaudeExists: true })
+      : undefined;
+  if (compactAnchorInstalled?.skippedReason && detected.claudeCode) {
+    warnings.push(compactAnchorInstalled.skippedReason);
+  }
+
+  // 3. PreToolUse diet (lockfile/bundle guard ONLY by default; real large files & folders ALWAYS pass untouched)
   const toolDietInstalled =
     detected.claudeCode || detected.antigravity
       ? installToolDietHooks(opts.homeDir, { enableShellRewrite, onlyIfClaudeExists: true })
@@ -153,6 +192,7 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
     warnings.push(toolDietInstalled.skippedReason);
   }
 
+  // 4. /handoff command & Context Hygiene rules
   const handoffCommands = installHandoffCommands(opts.homeDir, {
     claude: detected.claudeCode,
     gemini: detected.geminiCli,
@@ -163,8 +203,10 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
     gemini: detected.geminiCli,
   });
 
+  // 5. Safe workspace boundaries (lockfiles, dist/, build/, *.log ONLY)
   const patchRes = applyDietPrescription(report.prescription);
 
+  // 6. Cross-client integrations (Antigravity, Codex, Claude Desktop, Skills, MCP)
   const clientIntegrations = installCrossClientIntegrations(opts.homeDir, guardConfig, {
     lang: opts.lang,
     detected,
@@ -172,10 +214,13 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
   });
   warnings.push(...clientIntegrations.skippedWarnings);
 
-  // Persist manifest so `--uncure` reverts 100% of workspace patches and created files cleanly!
+  // Persist manifest with original installedAt so --compare and --uncure stay 100% accurate
   const prevManifest = readInstallManifest(opts.homeDir);
+  const nowIso = new Date().toISOString();
   const nextManifest: InstallManifest = {
-    updatedAt: new Date().toISOString(),
+    installedAt: prevManifest.installedAt || nowIso,
+    updatedAt: nowIso,
+    shellDietEnabled: enableShellRewrite,
     workspacePatches: mergeWorkspacePatchRecords(prevManifest.workspacePatches, patchRes.patchRecords),
     createdHygieneFiles: [
       ...new Set([
@@ -196,6 +241,7 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
   return {
     applied: true,
     guardInstalled: guardInstalled.updated ? guardInstalled : undefined,
+    compactAnchorInstalled,
     toolDietInstalled,
     handoffCommands,
     hygieneFiles: hygieneRes.modified,
@@ -215,13 +261,14 @@ export function renderCureReport(
   const out: string[] = [];
   const line = c.dim('─'.repeat(74));
   const zombieSkills = report.zombieAssets.filter((z) => z.kind === 'skill');
+  const shellDietEnabled = Boolean(opts.shellDiet && !opts.noShellRewrite);
 
   out.push('');
   out.push(
     `${c.bold(c.brightGreen('💊 tokenfat --cure'))}  ${c.dim('•')}  ${t(
       lang,
-      'Active Context Diet & Anti-Bloat Treatment Suite',
-      '主动治疗套件（防大象会话 + 无痛换场 + 防复利纪律）'
+      'Zero-Friction Context Compression & Lossless Long-Session Suite',
+      '无感自动压缩与零失忆长对话套件（永不拦截发消息，绝不截断正经大文件）'
     )}`
   );
   out.push(
@@ -231,13 +278,13 @@ export function renderCureReport(
   );
   out.push(line);
 
-  // Pillar 1: Real-time Elephant & Cache-Miss Guard Hook
+  // Pillar 1: Lossless Compaction Anchor
   out.push(
-    `  ${c.bgGreen(' 1. GUARD ')} ${c.bold(
+    `  ${c.bgGreen(' 1. ANCHOR ')} ${c.bold(
       t(
         lang,
-        'Real-Time Elephant Session & Cache-Miss Hook (<5ms, zero proxy)',
-        '实时防“大象会话”与 Cache Miss 守卫 Hook（<5ms，无需挂代理）'
+        'Lossless Auto-Compaction Anchor (PreCompact + SessionStart, $0 LLM cost)',
+        '长对话「零失忆自动压缩」闭环（PreCompact + SessionStart，0 额外模型费用）'
       )
     )}`
   );
@@ -245,20 +292,20 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        `Installs guard hooks for detected Claude Code & Antigravity setups. Warns at 150K & 220K tokens${opts.strict ? ' + STRICT mode blocks accidental short prompts on expired caches!' : ' (add --strict to block accidental short prompts on expired caches).'}` ,
-        `为检测到的 Claude Code / Antigravity 装入轻量本地守卫：上下文超 150K / 220K 自动提醒换场${opts.strict ? ' + 已开启 STRICT 严格拦截（防止离开超时回来打“继续”白烧几美金）！' : '（加 --strict 可在缓存过期时直接拦截误发短消息）。'}`
+        'Snapshots edited files, recent failures, and explicit constraints to ~/.tokenfat/anchors/ right before /compact or auto-compact, then re-injects them post-compact so the model never loses memory or re-reads 15 files.',
+        '压缩触发前毫秒级提取改过的文件、报错记录和用户约束存入 ~/.tokenfat/anchors/（不弄脏 git status），压缩完成后自动注回上下文，压完不失忆、不再重读文件。'
       )
     )}`
   );
   out.push('');
 
-  // Pillar 2: Live PreToolUse Auto-Diet (Shell Log Trimmer + Giant File Cap)
+  // Pillar 2: Non-blocking Staircase Guard
   out.push(
-    `  ${c.bgGreen(' 2. AUTO-DIET ')} ${c.bold(
+    `  ${c.bgGreen(' 2. GUARD ')} ${c.bold(
       t(
         lang,
-        'Live PreToolUse Output Trimmer & Huge-File Shield (Claude Code + Antigravity)',
-        '对话中全自动「日志瘦身 + 大文件防爆」PreToolUse 钩子（Claude Code + Antigravity）'
+        'Non-Blocking Staircase Assistant (180K / 240K / +60K, zero prompt blocking)',
+        '阶梯去重轻提醒（180K / 240K / 每涨 60K 提醒一次，永不拦截你发消息）'
       )
     )}`
   );
@@ -266,24 +313,20 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        opts.noShellRewrite
-          ? 'File-shield only (--no-shell-rewrite): blocks lockfiles & caps unread >250KB text files to 200 lines (leaves Bash permissions.allow untouched).'
-          : 'Auto-trims giant test/build/log outputs (>80 lines, preserves exact exit codes, skips git diff & follow logs, saves raw logs to /tmp/tokenfat-logs/). Caps unread >250KB text files to 200 lines & blocks lockfiles. Pass --no-shell-rewrite to keep Bash commands untouched.',
-        opts.noShellRewrite
-          ? '已开启仅文件防护（--no-shell-rewrite）：仅拦锁文件与超大文件，不改写任何 Bash 命令（不影响现有权限白名单）。'
-          : '测试/构建日志超 80 行自动浓缩（保留报错与退出码，跳过 git diff 与流式 logs -f，完整日志存 /tmp/tokenfat-logs/）；拦死锁文件、>250KB 非媒体文本文件自动先读前 200 行。加 --no-shell-rewrite 可仅开文件防护不改写命令。'
+        'Never blocks your messages and never spams every turn. Silently refreshes your session anchor in the background when sessions grow heavy.',
+        '彻底移除发消息拦截与每轮刷屏；长对话跨台阶时后台静默刷新检查点，随时可无损 /compact 或 /handoff。'
       )
     )}`
   );
   out.push('');
 
-  // Pillar 3: Painless /handoff command
+  // Pillar 3: Folder & Large-File Smart Digest + Safe Read Guard
   out.push(
-    `  ${c.bgGreen(' 3. HANDOFF ')} ${c.bold(
+    `  ${c.bgGreen(' 3. DIGEST ')} ${c.bold(
       t(
         lang,
-        'Painless `/handoff` Command & Skill (detected clients only)',
-        '一键“无痛换场” `/handoff`（仅安装至本机已检测客户端）'
+        'Whole-Folder / Large-File Digest (MCP + CLI) & Lockfile-Only Read Shield',
+        '整文件夹/大文件骨架摘要（tokenfat_digest）+ 仅挡锁文件的温和读保护'
       )
     )}`
   );
@@ -291,20 +334,24 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Run /handoff -> writes 35-line .tokenfat-handoff.md -> /clear -> resume at 2K tokens instead of 220K!',
-        '遇到提醒只需敲 `/handoff`，自动把进度浓缩成 35 行交接文档 `.tokenfat-handoff.md`，`/clear` 开新场从 220K 秒降回 2K 且完全不丢记忆！'
+        shellDietEnabled
+          ? 'Real large files & folders pass Read untouched (use `tokenfat_digest` for 10x smaller line-indexed maps). Blocks accidental full reads of lockfiles/minified bundles. Opt-in `--shell-diet` active with Error Line Indexing.'
+          : 'Real large files & folders ALWAYS pass Read untouched (use `tokenfat_digest` for 10x smaller line-indexed maps). Only blocks lockfiles/minified bundles. Bash commands stay untouched so permissions.allow never breaks (add `--shell-diet` to opt in).',
+        shellDietEnabled
+          ? '所有正经大文件与整目录读取均不截断（可配合 `tokenfat_digest` 先拿带精确行号的全量地图，省 80%+ token）；仅拦截锁文件与压缩产物。已开启可选 `--shell-diet`（带报错行号索引）。'
+          : '所有正经大文件与整目录读取 100% 放行不截断（配合 `tokenfat_digest` 先拿带行号的全量目录地图）；仅拦锁文件/压缩产物；默认不改写 Bash 命令，不破坏权限白名单（需要可加 `--shell-diet`）。'
       )
     )}`
   );
   out.push('');
 
-  // Pillar 4: Context Hygiene Discipline
+  // Pillar 4: Painless /handoff & Hygiene
   out.push(
-    `  ${c.bgGreen(' 4. HYGIENE ')} ${c.bold(
+    `  ${c.bgGreen(' 4. HANDOFF ')} ${c.bold(
       t(
         lang,
-        'Idempotent Context Hygiene Rules (CLAUDE.md / GEMINI.md / AGENTS.md)',
-        '防复利纪律自动植入（CLAUDE.md / GEMINI.md / AGENTS.md，可无损卸载）'
+        'Painless `/handoff`, Hygiene Rules & Safe Workspace Boundaries',
+        '一键 `/handoff`、防复利纪律与安全工作区边界（支持 100% 清单回滚）'
       )
     )}`
   );
@@ -312,50 +359,8 @@ export function renderCureReport(
     `       ${c.dim(
       t(
         lang,
-        'Injects a 4-bullet managed block teaching agents to pipe noisy logs (`| tail -n 60`), isolate heavy exploration, and skip lockfiles.',
-        '植入 4 条硬纪律：长日志必须截断、刷网页/读大文件必须派子代理隔离、禁止直接吞锁文件和构建产物。'
-      )
-    )}`
-  );
-  out.push('');
-
-  // Pillar 5: Workspace hard blocks
-  out.push(
-    `  ${c.bgGreen(' 5. BLOCK ')} ${c.bold(
-      t(
-        lang,
-        'Safe Workspace Boundaries (lockfiles, dist/, build/, *.log ONLY)',
-        '工作区安全边界（仅拦截锁文件、dist/build 与 *.log，绝不碰源码/package.json）'
-      )
-    )}`
-  );
-  out.push(
-    `       ${c.dim(
-      t(
-        lang,
-        'Recorded in ~/.tokenfat/install-manifest.json so `npx tokenfat --uncure` reverts every workspace edit cleanly.',
-        '所有改动均登记在 ~/.tokenfat/install-manifest.json，`npx tokenfat --uncure` 可 100% 干净撤回。'
-      )
-    )}`
-  );
-  out.push('');
-
-  // Pillar 6: Universal Cross-Client Chat Integration
-  out.push(
-    `  ${c.bgGreen(' 6. CLIENTS ')} ${c.bold(
-      t(
-        lang,
-        'Native Chat Integration: Antigravity + Codex + Claude Desktop (MCP + Skills + 0-Token Guard)',
-        '全客户端原生集成：Antigravity + Codex + Claude 桌面端（MCP + Skill + 零 Token 守卫）'
-      )
-    )}`
-  );
-  out.push(
-    `       ${c.dim(
-      t(
-        lang,
-        'Registers tokenfat MCP server, skills & Antigravity zero-token PreInvocation guard ONLY for clients detected on your machine.',
-        '仅针对本机已安装的客户端自动接入 MCP Server、Skill 与 Antigravity 零 Token 守卫，绝不污染未安装的工具目录。'
+        'Installs `/handoff`, hygiene rules, MCP server (`tokenfat_digest`, `tokenfat_anchor`, `tokenfat_audit`), and lockfile-only workspace ignores ONLY for detected clients. Every change is tracked in ~/.tokenfat/install-manifest.json.',
+        '仅为本机已检测客户端安装 `/handoff`、防复利纪律、MCP 工具（含 `tokenfat_digest`、`tokenfat_anchor`）与锁文件忽略规则，全部登记在 manifest 中可一键无痕还原。'
       )
     )}`
   );
@@ -363,11 +368,11 @@ export function renderCureReport(
 
   if (zombieSkills.length > 0) {
     out.push(
-      `  ${c.bgYellow(' 7. PRUNE ')} ${c.bold(
+      `  ${c.bgYellow(' 5. PRUNE ')} ${c.bold(
         t(
           lang,
-          `Reversible Zombie Skill Archiving (${zombieSkills.length} unused skills found)`,
-          `僵尸 Skill 安全隔离归档（发现 ${zombieSkills.length} 个 0 触发 Skill，100% 可恢复）`
+          `Startup Tax Diet: ${zombieSkills.length} unused (0-call) skill(s) detected`,
+          `开机税减脂：发现 ${zombieSkills.length} 个 0 调用僵尸 Skill（100% 可恢复）`
         )
       )}`
     );
@@ -375,8 +380,8 @@ export function renderCureReport(
       `       ${c.dim(
         t(
           lang,
-          'Pass `--prune-zombies` to move unused skills to ~/.tokenfat/archived-skills/ (restore anytime with `--restore-zombies`).',
-          '加上 `--prune-zombies` 可将长期未用 Skill 移入 ~/.tokenfat/archived-skills/（随时可用 `--restore-zombies` 无损还原）。'
+          'Pass `--prune-zombies` to archive unused skills to ~/.tokenfat/archived-skills/ (restore anytime with `--restore-zombies`).',
+          '加 `--prune-zombies` 可将长期未用 Skill 移入 ~/.tokenfat/archived-skills/（随时 `--restore-zombies` 还原）。'
         )
       )}`
     );
@@ -385,32 +390,43 @@ export function renderCureReport(
 
   out.push(line);
   if (summary.applied) {
-    out.push(c.brightGreen(c.bold(`  ✓ ${t(lang, 'Treatment installed successfully!', '主动治疗套件已全部安装生效！')}`)));
+    out.push(c.brightGreen(c.bold(`  ✓ ${t(lang, 'Zero-friction compression suite installed!', '无感自动压缩套件已全部安装生效！')}`)));
+    if (summary.compactAnchorInstalled) {
+      out.push(
+        `    • Compact Anchor: ${c.cyan(summary.compactAnchorInstalled.scriptPath)}${
+          summary.compactAnchorInstalled.claudeSettingsUpdated ? ' (+ PreCompact & SessionStart)' : ''
+        }`
+      );
+    }
     if (summary.guardInstalled) {
-      out.push(`    • Claude Guard: ${c.cyan(summary.guardInstalled.settingsPath)}`);
+      out.push(`    • Staircase Guard: ${c.cyan(summary.guardInstalled.settingsPath)} (non-blocking)`);
     }
     if (summary.toolDietInstalled) {
-      out.push(`    • Auto-Diet:    ${c.cyan(summary.toolDietInstalled.trimExecPath)} (+ PreToolUse hooks)`);
+      out.push(
+        `    • PreToolUse Diet: ${c.cyan(summary.toolDietInstalled.claudeToolHookPath)} (${
+          summary.toolDietInstalled.shellDietEnabled ? 'lockfile + opt-in --shell-diet' : 'lockfile-only, real files & Bash untouched'
+        })`
+      );
     }
     if (summary.clientIntegrations) {
       const ci = summary.clientIntegrations;
-      if (ci.antigravity.length) out.push(`    • Antigravity:  ${c.cyan(ci.antigravity.join(', '))}`);
-      if (ci.codex.length) out.push(`    • Codex:        ${c.cyan(ci.codex.join(', '))}`);
-      if (ci.claudeDesktop.length) out.push(`    • Claude App:   ${c.cyan(ci.claudeDesktop.join(', '))}`);
-      if (ci.claudeCode.length) out.push(`    • Claude Skill: ${c.cyan(ci.claudeCode.join(', '))}`);
-      if (ci.geminiCli.length) out.push(`    • Gemini Skill: ${c.cyan(ci.geminiCli.join(', '))}`);
+      if (ci.antigravity.length) out.push(`    • Antigravity:    ${c.cyan(ci.antigravity.join(', '))}`);
+      if (ci.codex.length) out.push(`    • Codex:          ${c.cyan(ci.codex.join(', '))}`);
+      if (ci.claudeDesktop.length) out.push(`    • Claude App:     ${c.cyan(ci.claudeDesktop.join(', '))}`);
+      if (ci.claudeCode.length) out.push(`    • Claude Skill:   ${c.cyan(ci.claudeCode.join(', '))}`);
+      if (ci.geminiCli.length) out.push(`    • Gemini Skill:   ${c.cyan(ci.geminiCli.join(', '))}`);
     }
     for (const p of summary.handoffCommands) {
-      out.push(`    • /handoff:     ${c.cyan(p)}`);
+      out.push(`    • /handoff:       ${c.cyan(p)}`);
     }
     for (const p of summary.hygieneFiles) {
-      out.push(`    • Hygiene MD:   ${c.cyan(p)}`);
+      out.push(`    • Hygiene MD:     ${c.cyan(p)}`);
     }
     for (const p of summary.workspacePatches) {
-      out.push(`    • Deny/Ignore:  ${c.cyan(p)}`);
+      out.push(`    • Deny/Ignore:    ${c.cyan(p)}`);
     }
     if (summary.archivedSkills.length > 0) {
-      out.push(`    • Archived:     ${c.yellow(summary.archivedSkills.join(', '))}`);
+      out.push(`    • Archived:       ${c.yellow(summary.archivedSkills.join(', '))}`);
     }
     for (const w of summary.warnings) {
       out.push(`    ${c.yellow('⚠')} ${c.yellow(w)}`);
@@ -418,20 +434,19 @@ export function renderCureReport(
     out.push('');
     out.push(
       c.dim(
-        `  ${t(lang, 'Check health anytime:', '随时检查安装状态：')} ${c.cyan('npx tokenfat --status')}   ${t(lang, 'Roll back 100%:', '随时 100% 还原：')} ${c.cyan('npx tokenfat --uncure')}`
+        `  ${t(lang, 'Verify anytime:', '随时体检：')} ${c.cyan('npx tokenfat --status')}  ·  ${t(lang, 'Before/After:', '前后对比：')} ${c.cyan('npx tokenfat --compare')}  ·  ${t(lang, 'Roll back:', '一键还原：')} ${c.cyan('npx tokenfat --uncure')}`
       )
     );
   } else {
     out.push(
-      `  ${c.dim(t(lang, 'Dry-run preview (0 files modified). To install the full active cure now:', '当前为安全预览模式（未改动任何文件）。一键安装整套治疗方案请运行：'))}`
+      `  ${c.dim(t(lang, 'Dry-run preview (0 files modified). Install the zero-friction suite now:', '当前为安全预览模式（未改动任何文件）。一键安装无感压缩套件：'))}`
     );
     out.push(`  ${c.cyan('npx tokenfat --cure --apply')}${opts.lang === 'zh' ? c.dim(' --zh') : ''}`);
     out.push(
       c.dim(
-        `  ${t(lang, 'Want strict cache-miss protection? Add --strict (or --no-shell-rewrite to keep Bash commands untouched):', '需要严格拦截超时短消息可加 --strict（不想改写 Bash 命令可加 --no-shell-rewrite）：')}`
+        `  ${t(lang, 'Optional: add `--shell-diet` for live error-indexed shell log trimming, or `--prune-zombies` for 0-call skills.', '可选：加 `--shell-diet` 开启带行号索引的命令日志压缩，加 `--prune-zombies` 归档 0 调用 Skill。')}`
       )
     );
-    out.push(`  ${c.cyan('npx tokenfat --cure --apply --strict')}`);
   }
   out.push('');
   return out.join('\n');
@@ -439,6 +454,7 @@ export function renderCureReport(
 
 export function executeUncure(homeDir: string): {
   guardRemoved: boolean;
+  compactAnchorsRemoved: string[];
   handoffRemoved: string[];
   hygieneRemoved: string[];
   workspaceReverted: string[];
@@ -449,6 +465,7 @@ export function executeUncure(homeDir: string): {
   const createdHygieneSet = new Set(manifest.createdHygieneFiles);
 
   const g = uninstallClaudeGuardHook(homeDir);
+  const ca = uninstallCompactAnchorHooks(homeDir);
   const td = uninstallToolDietHooks(homeDir);
   const h = uninstallHandoffCommands(homeDir);
   const hy = uninstallGlobalHygieneRules(homeDir, createdHygieneSet);
@@ -456,31 +473,39 @@ export function executeUncure(homeDir: string): {
   const r = restoreArchivedSkills(homeDir);
   const ci = uninstallCrossClientIntegrations(homeDir, createdHygieneSet);
 
-  const manifestPath = getInstallManifestPath(homeDir);
-  if (fs.existsSync(manifestPath)) {
-    try {
-      fs.unlinkSync(manifestPath);
-    } catch {
-      // ignore
+  for (const extra of [
+    getInstallManifestPath(homeDir),
+    path.join(homeDir, '.tokenfat', 'guard-state.json'),
+  ]) {
+    if (fs.existsSync(extra)) {
+      try {
+        fs.unlinkSync(extra);
+      } catch {
+        // ignore
+      }
     }
   }
 
   return {
-    guardRemoved: g.removed || td.length > 0,
+    guardRemoved: g.removed || td.length > 0 || ca.length > 0,
+    compactAnchorsRemoved: ca,
     handoffRemoved: h,
     hygieneRemoved: hy,
     workspaceReverted: ws,
     skillsRestored: r.restored.map((e) => e.name),
-    clientIntegrationsRemoved: [...ci.removed, ...td],
+    clientIntegrationsRemoved: [...ci.removed, ...td, ...ca],
   };
 }
 
 export interface InstallStatusSnapshot {
   nodeVersion: string;
   sqliteEngine: SqliteEngineKind;
+  installedAt?: string;
+  shellDietEnabled: boolean;
   detectedClients: DetectedClients;
   activeComponents: {
     claudeGuardHook: boolean;
+    claudeCompactAnchorHook: boolean;
     claudeToolDietHook: boolean;
     antigravityHooks: boolean;
     antigravityMcp: boolean;
@@ -495,9 +520,13 @@ export interface InstallStatusSnapshot {
     compoundedTokensSaved: number;
     estimatedUsdSaved: number;
   };
+  beforeAfter?: BeforeAfterComparison;
 }
 
-export async function getInstallStatus(homeDir: string): Promise<InstallStatusSnapshot> {
+export async function getInstallStatus(
+  homeDir: string,
+  beforeAfter?: BeforeAfterComparison
+): Promise<InstallStatusSnapshot> {
   const detectedClients = detectInstalledClients(homeDir);
   const sqliteEngine = await getSqliteEngineStatus();
 
@@ -526,9 +555,12 @@ export async function getInstallStatus(homeDir: string): Promise<InstallStatusSn
   return {
     nodeVersion: process.version,
     sqliteEngine,
+    installedAt: manifest.installedAt || undefined,
+    shellDietEnabled: manifest.shellDietEnabled,
     detectedClients,
     activeComponents: {
       claudeGuardHook: ccHooksStr.includes('guard-hook.mjs'),
+      claudeCompactAnchorHook: ccHooksStr.includes('compact-anchor.mjs'),
       claudeToolDietHook: ccHooksStr.includes('claude-tool-diet.mjs'),
       antigravityHooks: agyHooks.ok && 'tokenfat-guard' in agyHooks.data,
       antigravityMcp:
@@ -546,6 +578,7 @@ export async function getInstallStatus(homeDir: string): Promise<InstallStatusSn
       workspacePatchesTracked: manifest.workspacePatches.length,
     },
     liveSavings: readLiveActiveSavings(homeDir, 30),
+    beforeAfter,
   };
 }
 
@@ -559,8 +592,8 @@ export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): 
   out.push(
     `${c.bold(c.brightCyan('🩺 tokenfat --status'))}  ${c.dim('•')}  ${t(
       lang,
-      'Local Environment & Active Cure Doctor',
-      '本地环境与主动治疗健康体检'
+      'Local Environment & Zero-Friction Compression Doctor',
+      '本地环境与无感压缩套件健康体检'
     )}`
   );
   out.push(line);
@@ -571,6 +604,12 @@ export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): 
         : c.brightGreen(status.sqliteEngine)
     }`
   );
+  if (status.installedAt) {
+    out.push(
+      `  ${c.bold(t(lang, 'Baseline:', '安装基线:'))} ${c.cyan(status.installedAt.slice(0, 10))}  ·  ` +
+        `Shell trim: ${status.shellDietEnabled ? c.cyan('opt-in (--shell-diet)') : c.dim('off (Bash untouched)')}`
+    );
+  }
   out.push('');
   out.push(c.bold(t(lang, '  Detected AI Clients:', '  已检测到的 AI 客户端：')));
   out.push(`    Claude Code:    ${det(status.detectedClients.claudeCode)}   |   Antigravity:   ${det(status.detectedClients.antigravity)}`);
@@ -578,16 +617,21 @@ export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): 
   out.push(`    Claude Desktop: ${det(status.detectedClients.claudeDesktop)}   |   OpenCode:      ${det(status.detectedClients.opencode)}`);
   out.push(`    Cursor:         ${det(status.detectedClients.cursor)}`);
   out.push('');
-  out.push(c.bold(t(lang, '  Active Cure Components:', '  已激活的主动治疗组件：')));
-  out.push(`    Claude Guard Hook:      ${ok(status.activeComponents.claudeGuardHook)}`);
-  out.push(`    Claude PreToolUse Diet: ${ok(status.activeComponents.claudeToolDietHook)}`);
-  out.push(`    Antigravity Hooks:      ${ok(status.activeComponents.antigravityHooks)}`);
-  out.push(`    MCP Server Registered:  Antigravity ${ok(status.activeComponents.antigravityMcp)}  ·  Codex ${ok(status.activeComponents.codexMcp)}  ·  Claude App ${ok(status.activeComponents.claudeDesktopMcp)}`);
-  out.push(`    /handoff Installed:     ${status.activeComponents.handoffCount} client(s)   ·   Tracked workspace patches: ${status.activeComponents.workspacePatchesTracked}`);
+  out.push(c.bold(t(lang, '  Active Components (Zero Prompt Blocking):', '  已激活组件（永不拦截发消息）：')));
+  out.push(`    Lossless Compact Anchor: ${ok(status.activeComponents.claudeCompactAnchorHook)}  ${c.dim('(PreCompact + SessionStart)')}`);
+  out.push(`    Staircase Guard Hook:    ${ok(status.activeComponents.claudeGuardHook)}  ${c.dim('(180K / 240K / +60K non-blocking)')}`);
+  out.push(`    PreToolUse Read Shield:  ${ok(status.activeComponents.claudeToolDietHook)}  ${c.dim('(lockfiles only; large files untouched)')}`);
+  out.push(`    Antigravity Hooks:       ${ok(status.activeComponents.antigravityHooks)}`);
+  out.push(`    MCP Server Registered:   Antigravity ${ok(status.activeComponents.antigravityMcp)}  ·  Codex ${ok(status.activeComponents.codexMcp)}  ·  Claude App ${ok(status.activeComponents.claudeDesktopMcp)}`);
+  out.push(`    /handoff Installed:      ${status.activeComponents.handoffCount} client(s)   ·   Tracked workspace patches: ${status.activeComponents.workspacePatchesTracked}`);
+  if (status.beforeAfter) {
+    out.push('');
+    out.push(...renderBeforeAfterCompactLines(status.beforeAfter, lang));
+  }
   if (status.liveSavings && status.liveSavings.eventsCount > 0) {
     out.push('');
     out.push(
-      `  ${c.brightGreen(c.bold('🛡️ ' + t(lang, '30d Live Active-Cure Savings:', '近 30 天自动守卫实测省下：')))} ` +
+      `  ${c.brightGreen(c.bold('🛡️ ' + t(lang, '30d Live Active Savings:', '近 30 天本地守卫实测省下：')))} ` +
         `${c.brightGreen(c.bold(formatTokens(status.liveSavings.compoundedTokensSaved) + ' tok'))} ` +
         `(~${formatUsd(status.liveSavings.estimatedUsdSaved)}, ${status.liveSavings.eventsCount}x)`
     );
@@ -600,6 +644,8 @@ export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): 
 export {
   installClaudeGuardHook,
   uninstallClaudeGuardHook,
+  installCompactAnchorHooks,
+  uninstallCompactAnchorHooks,
   evaluateGuardTranscript,
   archiveZombieSkills,
   restoreArchivedSkills,

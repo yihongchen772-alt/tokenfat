@@ -7,6 +7,11 @@ import { scanAllAgents } from '../parsers/index.js';
 import { runForensicAudit } from '../auditors/index.js';
 import { readLiveActiveSavings } from '../history.js';
 import { exportNutritionCard } from '../renderers/card-svg.js';
+import { digestTarget } from '../digest/index.js';
+import {
+  extractAnchorFromTranscriptFile,
+  findAndBuildWorkspaceAnchor,
+} from '../cure/compact-anchor.js';
 import { formatBytes, formatPct, formatTokens, formatUsd } from '../utils/format.js';
 import { gradeLabel, t } from '../i18n.js';
 
@@ -82,6 +87,52 @@ const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         lang: { type: 'string', enum: ['en', 'zh'], description: 'Language: en or zh (default: en)' },
+      },
+    },
+  },
+  {
+    name: 'tokenfat_digest',
+    description:
+      'Generate a zero-LLM, line-indexed structural digest of an ENTIRE folder or a large single file (exports, classes, functions, headings, JSON schema, log error lines) at 5x-15x lower token cost before targeted deep reads.',
+    inputSchema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Absolute or workspace-relative directory or file path to digest',
+        },
+        maxTokens: {
+          type: 'number',
+          description: 'Maximum token budget for the digest output (400-50000, default: 4000)',
+        },
+        lang: {
+          type: 'string',
+          enum: ['en', 'zh'],
+          description: 'Summary header language: en or zh (default: en)',
+        },
+      },
+    },
+  },
+  {
+    name: 'tokenfat_anchor',
+    description:
+      'Deterministically extract a <=35-line lossless session anchor (edited files, recent failures/commands, explicit user constraints, git status) from the active local transcript for lossless compaction or fresh-chat handoff.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        transcriptPath: {
+          type: 'string',
+          description: 'Optional explicit Claude Code or Antigravity JSONL transcript path',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Workspace directory used to match the latest local transcript (default: process.cwd())',
+        },
+        project: {
+          type: 'string',
+          description: 'Optional project name substring filter',
+        },
       },
     },
   },
@@ -241,6 +292,80 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
     const homeDir = getHomeDir();
 
     try {
+      if (toolName === 'tokenfat_digest') {
+        const target = typeof args.path === 'string' ? args.path.trim() : '';
+        if (!target) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: 'tokenfat_digest requires a non-empty "path" argument.' }],
+            },
+          };
+        }
+        const maxTokens =
+          typeof args.maxTokens === 'number' && Number.isFinite(args.maxTokens)
+            ? args.maxTokens
+            : 4000;
+        const digest = digestTarget(target, { maxTokens, lang });
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: digest.markdown }] },
+        };
+      }
+
+      if (toolName === 'tokenfat_anchor') {
+        const explicitPath =
+          typeof args.transcriptPath === 'string' ? args.transcriptPath.trim() : '';
+        if (explicitPath) {
+          const anchor = extractAnchorFromTranscriptFile(explicitPath);
+          if (!anchor) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                isError: true,
+                content: [{ type: 'text', text: `Could not read or parse transcript: ${explicitPath}` }],
+              },
+            };
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: anchor.markdown }] },
+          };
+        }
+        const cwd =
+          typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const project = typeof args.project === 'string' ? args.project.trim() : undefined;
+        const lookup = findAndBuildWorkspaceAnchor(homeDir, cwd, project);
+        if (!lookup.found || !lookup.anchor) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: t(
+                    lang,
+                    'No recent local transcript or cached anchor found for this workspace yet.',
+                    '当前工作区暂未找到近期会话日志或已保存的压缩锚点。'
+                  ),
+                },
+              ],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: lookup.anchor.markdown }] },
+        };
+      }
+
       if (toolName === 'tokenfat_handoff_template') {
         const text =
           lang === 'zh'
