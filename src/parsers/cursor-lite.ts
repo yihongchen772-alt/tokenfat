@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CursorDiskHealth, StaticConfigItem } from '../types.js';
+import type { ConfiguredMcpServer, CursorDiskHealth, StaticConfigItem } from '../types.js';
 import { estimateMcpSchemaTokens, estimateTokens } from '../utils/tokens.js';
 import {
   getCursorStateDbCandidates,
@@ -8,11 +8,12 @@ import {
   safeStat,
   walkFiles,
 } from '../utils/paths.js';
+import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
 import { openReadOnlySqlite } from '../utils/sqlite.js';
 
 export interface CursorLiteContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'cursor'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
   diskHealth?: CursorDiskHealth;
 }
 
@@ -64,43 +65,56 @@ export async function scanCursorLite(homeDir: string, cwd: string): Promise<Curs
   }
 
   // 2. Scan MCP configs
+  const seenFiles = new Set<string>();
   for (const mcpPath of [
     path.join(homeDir, '.cursor', 'mcp.json'),
     path.join(cwd, '.cursor', 'mcp.json'),
   ]) {
+    const resolved = path.resolve(mcpPath);
+    if (seenFiles.has(resolved)) continue;
     const text = safeReadText(mcpPath);
     if (!text) continue;
-    try {
-      const json = JSON.parse(text) as Record<string, unknown>;
-      const servers = json.mcpServers as Record<string, unknown> | undefined;
-      if (servers && typeof servers === 'object') {
-        const names = Object.keys(servers);
-        for (const name of names) {
-          if (!seenMcp.has(name)) {
-            seenMcp.add(name);
-            mcpServers.push({
-              agent: 'cursor',
-              name,
-              sourcePath: mcpPath,
-              estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-            });
-          }
-        }
-        if (names.length > 0) {
-          items.push({
-            agent: 'cursor',
-            kind: 'mcp',
-            name: mcpPath.startsWith(homeDir) ? '~/.cursor/mcp.json' : '.cursor/mcp.json',
-            path: mcpPath,
-            bytes: Buffer.byteLength(text, 'utf8'),
-            estimatedTokens: names.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
-            serverCount: names.length,
-            mcpServers: names,
-          });
-        }
+    seenFiles.add(resolved);
+
+    const json = parseJsonObjectLenient(text);
+    const servers = json?.mcpServers;
+    if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
+      const activeNames: string[] = [];
+      for (const [name, rawVal] of Object.entries(servers as Record<string, unknown>)) {
+        const parsed = parseJsonMcpServerEntry(rawVal);
+        if (parsed.disabled) continue;
+        const dedupKey = `cursor\0${name}\0${resolved}`;
+        if (seenMcp.has(dedupKey)) continue;
+        seenMcp.add(dedupKey);
+        activeNames.push(name);
+        mcpServers.push({
+          agent: 'cursor',
+          name,
+          sourcePath: mcpPath,
+          estimatedSchemaTokens: estimateMcpSchemaTokens(name),
+          configFormat: 'json',
+          configKeyPath: 'mcpServers',
+          command: parsed.command,
+          args: parsed.args,
+          env: parsed.env,
+          url: parsed.url,
+          disabled: false,
+          rawEntry: parsed.rawEntry,
+          measurementSource: 'heuristic',
+        });
       }
-    } catch {
-      // ignore
+      if (activeNames.length > 0) {
+        items.push({
+          agent: 'cursor',
+          kind: 'mcp',
+          name: mcpPath.startsWith(homeDir) ? '~/.cursor/mcp.json' : '.cursor/mcp.json',
+          path: mcpPath,
+          bytes: Buffer.byteLength(text, 'utf8'),
+          estimatedTokens: activeNames.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
+          serverCount: activeNames.length,
+          mcpServers: activeNames,
+        });
+      }
     }
   }
 

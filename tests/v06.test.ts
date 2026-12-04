@@ -147,14 +147,28 @@ describe('tokenfat v0.6.0 — Zero-Friction Compression, Lossless Anchors, Smart
       expect(fileDigest.markdown).toContain('UserSession');
       expect(fileDigest.markdown).toContain('verifySession');
 
-      // MCP tools/list & tokenfat_digest call
+      // MCP tools/list (default single-tool router + opt-in legacy list) & digest calls
       const listResp = await handleMcpRequest({ id: 10, method: 'tools/list' });
       const names = (((listResp?.result as Record<string, unknown>)?.tools as Array<{ name: string }>) ?? []).map((t) => t.name);
-      expect(names).toContain('tokenfat_digest');
-      expect(names).toContain('tokenfat_anchor');
+      expect(names).toEqual(['tokenfat']);
 
-      const mcpDigest = await handleMcpRequest({
+      const legacyListResp = await handleMcpRequest({ id: 101, method: 'tools/list' }, { legacyTools: true });
+      const legacyNames = (((legacyListResp?.result as Record<string, unknown>)?.tools as Array<{ name: string }>) ?? []).map((t) => t.name);
+      expect(legacyNames).toContain('tokenfat_digest');
+      expect(legacyNames).toContain('tokenfat_anchor');
+
+      const mcpRouterDigest = await handleMcpRequest({
         id: 11,
+        method: 'tools/call',
+        params: { name: 'tokenfat', arguments: { action: 'digest', args: { path: tmpDir, maxTokens: 3000 } } },
+      });
+      const routerText = (((mcpRouterDigest?.result as Record<string, unknown>)?.content as Array<{ text: string }>) ?? [])[0]?.text ?? '';
+      expect(routerText).toContain('verifySession');
+      expect(routerText).toContain('train_ppo');
+
+      // Legacy direct tool name call remains compatible
+      const mcpDigest = await handleMcpRequest({
+        id: 12,
         method: 'tools/call',
         params: { name: 'tokenfat_digest', arguments: { path: tmpDir, maxTokens: 3000 } },
       });

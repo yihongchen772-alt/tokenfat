@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ConfiguredMcpServer,
   NormalizedSession,
   NormalizedTurn,
   StaticConfigItem,
@@ -15,11 +16,12 @@ import {
   safeStat,
   walkFiles,
 } from '../utils/paths.js';
+import { parseCodexTomlMcpServers } from '../utils/mcp-config.js';
 import { openReadOnlySqlite } from '../utils/sqlite.js';
 
 export interface CodexStaticContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'codex'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
   skills: Array<{ agent: 'codex'; name: string; sourcePath: string; estimatedTokens: number }>;
 }
 
@@ -392,32 +394,44 @@ export function scanCodexStatic(homeDir: string, cwd: string): CodexStaticContri
   const configTomlPath = path.join(homeDir, '.codex', 'config.toml');
   const toml = safeReadText(configTomlPath);
   if (toml) {
-    const names: string[] = [];
-    // Only match top-level [mcp_servers.<name>] tables, skipping nested sub-tables like [mcp_servers.github.env]!
-    const regex = /^\s*\[mcp_servers\.(?:"([^"]+)"|'([^']+)'|([^.\]\s]+))\]\s*(?:#.*)?$/gm;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(toml)) !== null) {
-      const name = (m[1] || m[2] || m[3] || '').trim();
-      if (name && !names.includes(name)) {
-        names.push(name);
-        mcpServers.push({
-          agent: 'codex',
-          name,
-          sourcePath: configTomlPath,
-          estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-        });
-      }
+    const parsedServers = parseCodexTomlMcpServers(toml);
+    const seenMcp = new Set<string>();
+    const resolvedToml = path.resolve(configTomlPath);
+    const activeNames: string[] = [];
+
+    for (const s of parsedServers) {
+      if (s.disabled) continue;
+      const dedupKey = `codex\0${s.name}\0${resolvedToml}`;
+      if (seenMcp.has(dedupKey)) continue;
+      seenMcp.add(dedupKey);
+      activeNames.push(s.name);
+      mcpServers.push({
+        agent: 'codex',
+        name: s.name,
+        sourcePath: configTomlPath,
+        estimatedSchemaTokens: estimateMcpSchemaTokens(s.name),
+        configFormat: 'toml',
+        configKeyPath: `mcp_servers.${s.name}`,
+        command: s.command,
+        args: s.args,
+        env: s.env,
+        url: s.url,
+        disabled: false,
+        rawTomlBlock: s.rawTomlBlock,
+        measurementSource: 'heuristic',
+      });
     }
-    if (names.length > 0) {
+
+    if (activeNames.length > 0) {
       items.push({
         agent: 'codex',
         kind: 'mcp',
         name: '~/.codex/config.toml',
         path: configTomlPath,
         bytes: Buffer.byteLength(toml, 'utf8'),
-        estimatedTokens: names.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
-        serverCount: names.length,
-        mcpServers: names,
+        estimatedTokens: activeNames.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
+        serverCount: activeNames.length,
+        mcpServers: activeNames,
       });
     }
   }

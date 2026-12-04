@@ -49,6 +49,27 @@ function sampleContextCurve(values: number[], maxPoints = 24): number[] {
   return out;
 }
 
+export {
+  computeProbeCacheKey,
+  enrichStaticAuditWithMcpMeasurements,
+  getMcpProbeCachePath,
+  isToolSchemaObject,
+  measureMcpServers,
+  normalizeMcpToolSchema,
+  probeMcpServer,
+  probeStdioMcpServer,
+  readMcpDiskCache,
+  readProbeCacheFile,
+  type McpDiskCacheHit,
+  type McpProbeCacheEntry,
+  type McpToolSchema,
+  type MeasureMcpOptions,
+  type MeasureMcpResult,
+  type MeasureMcpStats,
+  type StdioProbeOptions,
+  type StdioProbeResult,
+} from './mcp-probe.js';
+
 export function runForensicAudit(
   sessions: NormalizedSession[],
   staticAudit: StaticAuditSnapshot,

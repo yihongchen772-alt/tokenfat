@@ -82,3 +82,20 @@ export const PERSONAS: Record<RoastPersona['id'], RoastPersona> = {
 export function t(lang: Lang, en: string, zh: string): string {
   return lang === 'zh' ? zh : en;
 }
+
+export function gainKindLabel(kind: string, lang: Lang): string {
+  const map: Record<string, { en: string; zh: string }> = {
+    'noise-file-block': { en: 'Lockfile / Bundle Shield', zh: '锁文件/压缩产物拦截' },
+    'lockfile-guard': { en: 'Lockfile / Bundle Shield', zh: '锁文件/压缩产物拦截' },
+    'huge-file-cap': { en: 'Large-File Read Cap', zh: '超大文件读取截断' },
+    'shell-trim': { en: 'Shell Log Diet', zh: '终端冗长日志瘦身' },
+    'command-compress': { en: 'Command Output Compression', zh: '命令输出语义压缩' },
+    'read-compress': { en: 'Read / File Compression', zh: '文件读取结构压缩' },
+    'mcp-compress': { en: 'MCP Response Compression', zh: 'MCP 响应瘦身' },
+    'compact-anchor': { en: 'Lossless Anchor Saved', zh: '无损压缩锚点写入' },
+    'compact-anchor-restore': { en: 'Lossless Anchor Restored', zh: '无损压缩锚点自动注回' },
+    digest: { en: 'Smart Digest Map', zh: '骨架摘要地图' },
+  };
+  const hit = map[kind];
+  return hit ? hit[lang] : kind;
+}

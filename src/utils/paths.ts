@@ -30,6 +30,14 @@ export function getAntigravityConfigDir(homeDir: string): string {
   return path.join(homeDir, '.gemini', 'config');
 }
 
+export function getAntigravityMcpCacheDirs(homeDir: string): string[] {
+  return [
+    path.join(homeDir, '.gemini', 'antigravity', 'mcp'),
+    path.join(homeDir, '.gemini', 'antigravity-cli', 'mcp'),
+    path.join(homeDir, '.gemini', 'antigravity-ide', 'mcp'),
+  ];
+}
+
 export function getClaudeDesktopConfigPath(homeDir: string): string {
   if (process.platform === 'darwin') {
     return path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');

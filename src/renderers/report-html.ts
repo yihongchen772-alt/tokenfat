@@ -29,6 +29,14 @@ export function renderHtmlReport(report: AuditReport, lang: Lang): string {
     topRepeatedReads: report.topRepeatedReads,
     topThrashing: report.topThrashing,
     zombieAssets: report.zombieAssets,
+    configuredMcpServers: report.staticAudit.configuredMcpServers.map((m) => ({
+      agent: m.agent,
+      name: m.name,
+      sourcePath: m.sourcePath,
+      estimatedSchemaTokens: m.estimatedSchemaTokens,
+      toolCount: m.toolCount,
+      measurementSource: m.measurementSource ?? 'heuristic',
+    })),
     secretLeaks: report.staticAudit.secretLeaks,
     cursorDisk: report.staticAudit.cursorDisk,
     prescription: report.prescription,
@@ -277,6 +285,13 @@ function renderTab() {
       '</tbody></table>';
   } else if (currentTab === 'zombies') {
     const z = DATA.zombieAssets.filter(match);
+    const mcps = (DATA.configuredMcpServers || []).filter(match);
+    const measBadge = (src) => {
+      const measured = src === 'disk-cache' || src === 'stdio-probe';
+      const label = DATA.lang === 'zh' ? (measured ? '实测' : '估算') : (measured ? 'measured' : 'est');
+      const style = measured ? 'background:rgba(16,185,129,0.2);color:#6ee7b7' : 'background:rgba(148,163,184,0.16);color:#94a3b8';
+      return '<span class="pill" style="' + style + ';margin-left:6px">' + label + '</span>';
+    };
     let html = '';
     if (DATA.secretLeaks.length) {
       html += '<div class="rx-card" style="border-left-color:#ef4444"><strong>SECURITY WARNING (' + DATA.secretLeaks.length + ')</strong><br/>' +
@@ -285,8 +300,14 @@ function renderTab() {
     if (!z.length) {
       html += '<div class="muted">No zombie MCPs or skills detected.</div>';
     } else {
-      html += '<table><thead><tr><th>Type</th><th>Agent</th><th>Name</th><th>Schema Tax/Sess</th><th>Calls</th><th>Est. Waste</th></tr></thead><tbody>' +
-        z.map(r => '<tr><td class="mono">' + esc(r.kind.toUpperCase()) + '</td><td class="mono">' + esc(r.agent) + '</td><td><strong>' + esc(r.name) + '</strong></td><td class="mono">' + fmtTok(r.estimatedTokensPerSession) + '</td><td class="mono">0</td><td class="mono cost">' + fmtUsd(r.estimatedWastedCostUsd) + '</td></tr>').join('') +
+      html += '<table><thead><tr><th>Type</th><th>Agent</th><th>Name</th><th>Tools</th><th>Schema Tax/Sess</th><th>Calls</th><th>Est. Waste</th></tr></thead><tbody>' +
+        z.map(r => '<tr><td class="mono">' + esc(r.kind.toUpperCase()) + '</td><td class="mono">' + esc(r.agent) + '</td><td><strong>' + esc(r.name) + '</strong></td><td class="mono">' + (r.toolCount != null ? r.toolCount : '—') + '</td><td class="mono">' + fmtTok(r.estimatedTokensPerSession) + (r.kind === 'mcp' ? measBadge(r.measurementSource) : '') + '</td><td class="mono">0</td><td class="mono cost">' + fmtUsd(r.estimatedWastedCostUsd) + '</td></tr>').join('') +
+        '</tbody></table>';
+    }
+    if (mcps.length) {
+      html += '<div class="panel-title" style="margin-top:18px">' + (DATA.lang === 'zh' ? '全部已配置 MCP Schema 税' : 'All Configured MCP Servers') + '</div>';
+      html += '<table><thead><tr><th>Agent</th><th>Name</th><th>Tools</th><th>Schema Tax/Sess</th><th>Source</th></tr></thead><tbody>' +
+        mcps.map(m => '<tr><td class="mono">' + esc(m.agent) + '</td><td><strong>' + esc(m.name) + '</strong></td><td class="mono">' + (m.toolCount != null ? m.toolCount : '—') + '</td><td class="mono">' + fmtTok(m.estimatedSchemaTokens) + measBadge(m.measurementSource) + '</td><td class="mono muted">' + esc(m.sourcePath) + '</td></tr>').join('') +
         '</tbody></table>';
     }
     body.innerHTML = html;

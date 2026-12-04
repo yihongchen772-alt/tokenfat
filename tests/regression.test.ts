@@ -9,6 +9,7 @@ import {
   evaluateGuardTranscript,
   executeCure,
   executeUncure,
+  extractAnchorFromTranscriptContent,
   getInstallStatus,
   getModelPricing,
   handleMcpRequest,
@@ -308,7 +309,8 @@ describe('v0.5.0 Regression & Safety Suite', () => {
       ['claude', 'antigravity', 'cursor'],
       1
     );
-    expect(rep.zombieAssets).toHaveLength(0);
+    // Called MCPs/skills & Cursor Lite are not flagged; 0-call `tokenfat` skill IS honestly audited (no self-exemption!)
+    expect(rep.zombieAssets.map((z) => z.name)).toEqual(['tokenfat']);
     expect(rep.topRepeatedReads).toHaveLength(0);
 
     // Guard evaluator `!` bypass parity
@@ -468,6 +470,71 @@ describe('v0.5.0 Regression & Safety Suite', () => {
       const html = renderHtmlReport(demoRep, 'en');
       expect(html).toContain('Fattest Sessions');
       expect(html).toContain('topFattestSessions');
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('unwraps double-JSON Antigravity args, avoids exit-0 false [FAIL], supports `read --symbol` and `gain --compare`', () => {
+    const agyJsonl = [
+      JSON.stringify({
+        type: 'USER_INPUT',
+        content: 'Inspect the auth service and run tests',
+        created_at: '2026-12-04T10:00:00Z',
+      }),
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        input_tokens: 1000,
+        cache_read_tokens: 5000,
+        output_tokens: 200,
+        created_at: '2026-12-04T10:00:05Z',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/Users/alice/my-awesome-app/src/auth.ts"' } },
+          {
+            name: 'run_command',
+            args: {
+              CommandLine: '"export PATH=\\"/opt/homebrew/bin:$PATH\\"\\ncd /Users/alice/my-awesome-app\\nnode dist/cli.js --help"',
+            },
+          },
+        ],
+      }),
+      JSON.stringify({ type: 'GENERIC', status: 'DONE', content: 'export function login() {}' }),
+      JSON.stringify({
+        type: 'GENERIC',
+        status: 'DONE',
+        content:
+          'The tool\'s output was truncated...\nCommand exited with code 0.\n\nExamples:\n  npx tokenfat recall latest --grep FAIL -C 2\n',
+      }),
+    ].join('\n');
+
+    const parsed = parseAntigravityTranscriptContent(agyJsonl, 'conv-12345678');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.projectName).toBe('my-awesome-app');
+    expect(parsed!.turns[0].toolCalls[0].filePath).toBe('/Users/alice/my-awesome-app/src/auth.ts');
+
+    const anchor = extractAnchorFromTranscriptContent(agyJsonl, { includeGitStatus: false });
+    expect(anchor.commandSignals.some((s) => s.startsWith('[FAIL]'))).toBe(false);
+    expect(anchor.commandSignals.some((s) => s.includes('node dist/cli.js --help'))).toBe(true);
+
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-ux-reg-'));
+    try {
+      const readSym = spawnSync(
+        process.execPath,
+        [CLI_DIST, 'read', 'src/cure/handoff.ts', '--symbol', 'generateDeterministicHandoff'],
+        { encoding: 'utf8', env: { ...process.env, HOME: emptyHome } }
+      );
+      expect(readSym.status).toBe(0);
+      expect(readSym.stdout).toContain('export function generateDeterministicHandoff');
+
+      const gainCmp = spawnSync(
+        process.execPath,
+        [CLI_DIST, 'gain', '--compare', '--since', '2026-12-01', '--json'],
+        { encoding: 'utf8', env: { ...process.env, HOME: emptyHome } }
+      );
+      expect(gainCmp.status).toBe(0);
+      const gainObj = JSON.parse(gainCmp.stdout);
+      expect(gainObj.compare).toBeDefined();
+      expect(gainObj.compare.cutoffSource).toBe('since-flag');
     } finally {
       fs.rmSync(emptyHome, { recursive: true, force: true });
     }

@@ -84,9 +84,29 @@ export interface CursorDiskHealth {
   mcpCount: number;
 }
 
+export type McpMeasurementSource = 'disk-cache' | 'stdio-probe' | 'heuristic';
+
+export interface ConfiguredMcpServer {
+  agent: AgentId;
+  name: string;
+  sourcePath: string;
+  estimatedSchemaTokens: number;
+  configFormat?: 'json' | 'toml';
+  configKeyPath?: string; // e.g. 'mcpServers', 'projects.<cwd>.mcpServers', 'mcp'
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  disabled?: boolean;
+  rawEntry?: unknown;
+  rawTomlBlock?: string;
+  toolCount?: number;
+  measurementSource?: McpMeasurementSource;
+}
+
 export interface StaticAuditSnapshot {
   items: StaticConfigItem[];
-  configuredMcpServers: Array<{ agent: AgentId; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  configuredMcpServers: ConfiguredMcpServer[];
   configuredSkills: Array<{ agent: AgentId; name: string; sourcePath: string; estimatedTokens: number }>;
   secretLeaks: SecretLeakFinding[];
   cursorDisk?: CursorDiskHealth;
@@ -183,6 +203,10 @@ export interface ZombieAssetFinding {
   estimatedTokensPerSession: number;
   callsInWindow: number;
   estimatedWastedCostUsd: number;
+  toolCount?: number;
+  measurementSource?: McpMeasurementSource;
+  configFormat?: 'json' | 'toml';
+  configKeyPath?: string;
 }
 
 export type FatGrade = 'A' | 'B' | 'C' | 'D' | 'F';
@@ -299,4 +323,6 @@ export interface ScanOptions {
   demo: boolean;
   lang: Lang;
   redactPrompts: boolean;
+  /** Opt-in L2 lightweight stdio MCP protocol probe (default: false; L1 disk/cache always runs). */
+  probeMcp?: boolean;
 }

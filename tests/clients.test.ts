@@ -138,25 +138,42 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
     }
   });
 
-  it('MCP Server handles initialize, tools/list, and tools/call cleanly', async () => {
+  it('MCP Server handles initialize, single-tool router tools/list, legacy tools mode, and tools/call cleanly', async () => {
     const initResp = await handleMcpRequest({ id: 1, method: 'initialize', params: {} });
     expect((initResp?.result as Record<string, unknown>)?.serverInfo).toMatchObject({ name: 'tokenfat' });
 
+    // Default mode: single-tool router (`tokenfat`)
     const listResp = await handleMcpRequest({ id: 2, method: 'tools/list' });
     const tools = ((listResp?.result as Record<string, unknown>)?.tools as Array<{ name: string }>) ?? [];
-    expect(tools.map((t) => t.name)).toContain('tokenfat_audit');
-    expect(tools.map((t) => t.name)).toContain('tokenfat_export_card');
+    expect(tools.map((t) => t.name)).toEqual(['tokenfat']);
 
-    const callResp = await handleMcpRequest({
+    // Opt-in legacy mode: 6 separate tools
+    const legacyListResp = await handleMcpRequest({ id: 21, method: 'tools/list' }, { legacyTools: true });
+    const legacyTools = ((legacyListResp?.result as Record<string, unknown>)?.tools as Array<{ name: string }>) ?? [];
+    expect(legacyTools).toHaveLength(6);
+    expect(legacyTools.map((t) => t.name)).toContain('tokenfat_audit');
+    expect(legacyTools.map((t) => t.name)).toContain('tokenfat_export_card');
+
+    // Router call: tokenfat({ action: 'handoff', args: { lang: 'zh' } })
+    const routerCallResp = await handleMcpRequest({
       id: 3,
+      method: 'tools/call',
+      params: { name: 'tokenfat', arguments: { action: 'handoff', args: { lang: 'zh' } } },
+    });
+    const routerContent = ((routerCallResp?.result as Record<string, unknown>)?.content as Array<{ text: string }>) ?? [];
+    expect(routerContent[0].text).toContain('.tokenfat-handoff.md');
+
+    // Backwards-compatible direct call with legacy tool name
+    const legacyCallResp = await handleMcpRequest({
+      id: 4,
       method: 'tools/call',
       params: { name: 'tokenfat_handoff_template', arguments: { lang: 'zh' } },
     });
-    const content = ((callResp?.result as Record<string, unknown>)?.content as Array<{ text: string }>) ?? [];
-    expect(content[0].text).toContain('.tokenfat-handoff.md');
+    const legacyContent = ((legacyCallResp?.result as Record<string, unknown>)?.content as Array<{ text: string }>) ?? [];
+    expect(legacyContent[0].text).toContain('.tokenfat-handoff.md');
   });
 
-  it('installs and cleanly rolls back across Antigravity, Codex, Claude Desktop, Claude Code & Gemini CLI without clobbering existing configs', () => {
+  it('defaults to 0 persistent MCP, supports --with-mcp opt-in, and cleanly rolls back across all clients without clobbering existing configs', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenfat-clients-'));
     try {
       // Seed realistic existing configs for all clients
@@ -183,8 +200,32 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
 
       fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
 
-      const installed = installCrossClientIntegrations(tmpHome);
-      expect(installed.antigravity.length).toBeGreaterThanOrEqual(4);
+      // 1. Default install: 0 persistent MCP registered
+      const defaultInstalled = installCrossClientIntegrations(tmpHome);
+      expect(defaultInstalled.antigravity.length).toBeGreaterThanOrEqual(4);
+      expect(defaultInstalled.codex.length).toBeGreaterThanOrEqual(4);
+      expect(defaultInstalled.claudeDesktop).toHaveLength(0);
+      expect(defaultInstalled.claudeCode).toHaveLength(1);
+
+      const agyMcpDefault = JSON.parse(
+        fs.readFileSync(path.join(tmpHome, '.gemini', 'config', 'mcp_config.json'), 'utf8')
+      );
+      expect(agyMcpDefault.mcpServers.existingServer).toBeDefined();
+      expect(agyMcpDefault.mcpServers.tokenfat).toBeUndefined();
+
+      const claudeDeskDefault = JSON.parse(
+        fs.readFileSync(path.join(claudeDesktopDir, 'claude_desktop_config.json'), 'utf8')
+      );
+      expect(claudeDeskDefault.mcpServers.chrome).toBeDefined();
+      expect(claudeDeskDefault.mcpServers.tokenfat).toBeUndefined();
+
+      const codexTomlDefault = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
+      expect(codexTomlDefault).toContain('[desktop]');
+      expect(codexTomlDefault).not.toContain('[mcp_servers.tokenfat]');
+
+      // 2. Opt-in install with enableMcp: true (--with-mcp)
+      const installed = installCrossClientIntegrations(tmpHome, undefined, { enableMcp: true });
+      expect(installed.antigravity.length).toBeGreaterThanOrEqual(5);
       expect(installed.codex.length).toBeGreaterThanOrEqual(4);
       expect(installed.claudeDesktop.length).toBe(1);
       expect(installed.claudeCode.length).toBe(1);
@@ -204,7 +245,7 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
       expect(codexToml).toContain('[desktop]');
       expect(codexToml).toContain('[mcp_servers.tokenfat]');
 
-      // Clean rollback
+      // 3. Clean rollback
       const removed = uninstallCrossClientIntegrations(tmpHome);
       expect(removed.removed.length).toBeGreaterThanOrEqual(8);
 
@@ -213,6 +254,12 @@ describe('Antigravity, Codex, Claude Desktop & MCP Server Integration', () => {
       );
       expect(agyMcpAfter.mcpServers.existingServer).toBeDefined();
       expect(agyMcpAfter.mcpServers.tokenfat).toBeUndefined();
+
+      const claudeDeskAfter = JSON.parse(
+        fs.readFileSync(path.join(claudeDesktopDir, 'claude_desktop_config.json'), 'utf8')
+      );
+      expect(claudeDeskAfter.mcpServers.chrome).toBeDefined();
+      expect(claudeDeskAfter.mcpServers.tokenfat).toBeUndefined();
 
       const codexTomlAfter = fs.readFileSync(path.join(tmpHome, '.codex', 'config.toml'), 'utf8');
       expect(codexTomlAfter.trim()).toBe('[desktop]\ntheme = "dark"');

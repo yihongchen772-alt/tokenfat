@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ConfiguredMcpServer,
   NormalizedSession,
   NormalizedTurn,
   StaticConfigItem,
@@ -13,11 +14,12 @@ import {
   projectNameFromPath,
   safeReadText,
 } from '../utils/paths.js';
+import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
 import { openReadOnlySqlite } from '../utils/sqlite.js';
 
 export interface OpenCodeStaticContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'opencode'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
 }
 
 /**
@@ -208,41 +210,65 @@ export async function scanOpenCodeSessions(
   }
 }
 
-export function scanOpenCodeStatic(homeDir: string): OpenCodeStaticContribution {
+export function scanOpenCodeStatic(homeDir: string, cwd?: string): OpenCodeStaticContribution {
   const items: StaticConfigItem[] = [];
   const mcpServers: OpenCodeStaticContribution['mcpServers'] = [];
+  const seenMcp = new Set<string>();
+  const seenFiles = new Set<string>();
 
-  const cfgPath = path.join(homeDir, '.config', 'opencode', 'opencode.json');
-  const text = safeReadText(cfgPath);
-  if (text) {
-    try {
-      const json = JSON.parse(text) as Record<string, unknown>;
-      const mcp = json.mcp as Record<string, unknown> | undefined;
-      if (mcp && typeof mcp === 'object') {
-        const names = Object.keys(mcp);
-        for (const name of names) {
-          mcpServers.push({
-            agent: 'opencode',
-            name,
-            sourcePath: cfgPath,
-            estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-          });
-        }
-        if (names.length > 0) {
-          items.push({
-            agent: 'opencode',
-            kind: 'mcp',
-            name: '~/.config/opencode/opencode.json',
-            path: cfgPath,
-            bytes: Buffer.byteLength(text, 'utf8'),
-            estimatedTokens: names.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
-            serverCount: names.length,
-            mcpServers: names,
-          });
-        }
+  const candidates: Array<{ filePath: string; label: string }> = [
+    { filePath: path.join(homeDir, '.config', 'opencode', 'opencode.json'), label: '~/.config/opencode/opencode.json' },
+  ];
+  if (cwd) {
+    candidates.push({ filePath: path.join(cwd, 'opencode.json'), label: 'opencode.json' });
+  }
+
+  for (const { filePath, label } of candidates) {
+    const resolved = path.resolve(filePath);
+    if (seenFiles.has(resolved)) continue;
+    const text = safeReadText(filePath);
+    if (!text) continue;
+    seenFiles.add(resolved);
+
+    const json = parseJsonObjectLenient(text);
+    const mcp = json?.mcp;
+    if (mcp && typeof mcp === 'object' && !Array.isArray(mcp)) {
+      const activeNames: string[] = [];
+      for (const [name, rawVal] of Object.entries(mcp as Record<string, unknown>)) {
+        const parsed = parseJsonMcpServerEntry(rawVal);
+        if (parsed.disabled) continue;
+        const dedupKey = `opencode\0${name}\0${resolved}`;
+        if (seenMcp.has(dedupKey)) continue;
+        seenMcp.add(dedupKey);
+        activeNames.push(name);
+        mcpServers.push({
+          agent: 'opencode',
+          name,
+          sourcePath: filePath,
+          estimatedSchemaTokens: estimateMcpSchemaTokens(name),
+          configFormat: 'json',
+          configKeyPath: 'mcp',
+          command: parsed.command,
+          args: parsed.args,
+          env: parsed.env,
+          url: parsed.url,
+          disabled: false,
+          rawEntry: parsed.rawEntry,
+          measurementSource: 'heuristic',
+        });
       }
-    } catch {
-      // ignore
+      if (activeNames.length > 0) {
+        items.push({
+          agent: 'opencode',
+          kind: 'mcp',
+          name: label,
+          path: filePath,
+          bytes: Buffer.byteLength(text, 'utf8'),
+          estimatedTokens: activeNames.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
+          serverCount: activeNames.length,
+          mcpServers: activeNames,
+        });
+      }
     }
   }
 

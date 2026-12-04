@@ -5,11 +5,10 @@ const START_MARKER = '<!-- tokenfat:hygiene:start -->';
 const END_MARKER = '<!-- tokenfat:hygiene:end -->';
 
 export const HYGIENE_BLOCK = `${START_MARKER}
-## Context Hygiene (managed by tokenfat)
-- **Large files & whole folders (NEVER refuse or skip)**: When the user asks to inspect an entire directory or a large file, start with \`tokenfat_digest\` (or \`npx tokenfat --digest <path>\`) for a complete line-indexed structural map at ~10x fewer tokens, then read exact target sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
-- **Avoid log compounding bombs**: Never dump full verbose test/build logs into main context. Pipe verbose commands through \`| tail -n 60\` or filter to failing lines only.
-- **Skip machine-generated junk**: Do not full-read lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`Cargo.lock\`) or minified bundles/sourcemaps (\`*.min.js\`, \`*.map\`).
-- **Keep sessions sharp**: When context grows large or switches tasks, use \`/compact\` (auto-restores tokenfat lossless anchor) or \`/handoff\` + \`/clear\`.
+## Token Hygiene
+- Large dir/file: \`npx tokenfat --digest <path>\` first.
+- Long logs: \`| tail -n 60\` or errors only.
+- Skip lockfiles, \`*.min.*\`, \`*.map\`.
 ${END_MARKER}`;
 
 export function injectHygieneIntoFile(filePath: string): 'created' | 'updated' | 'unchanged' {

@@ -2,9 +2,9 @@
 
 # ⚡ tokenfat
 
-**Zero-friction context compression & token-waste forensics for AI coding agents.**
+**Zero-friction context compression, lazy MCP diet, semantic shell trimming & token-waste forensics for AI coding agents.**
 
-100% local, zero-network, `$0` LLM cost: **Lossless Auto-Compaction Anchors** (`PreCompact` + `SessionStart`), **Whole-Folder / Large-File Smart Digest** (`--digest` / MCP `tokenfat_digest`), **Startup Tax Audit**, **Verified Before-vs-After Proof** (`--compare`), and Apple Health **Token Nutrition Facts** cards for **Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode & Cursor**.
+100% local, zero-network, `$0` LLM cost: **Zero Startup Tax (`0` default MCP)**, **Net Verified Savings Ledger (`gain` + `--snapshot` + `--compare`)**, **20+ Semantic Shell Compressors + Shadow Spill (`run` / `recall`)**, **0-Dep Lexer Digest & Symbol Reader (`--digest` / `read`)**, **Lazy MCP Proxy (`--diet-mcp` / `mcp-proxy`)**, **5-Client Lossless Anchor v2 & Zero-LLM `/handoff`**, and Apple Health **Token Nutrition Facts** cards for **Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode & Cursor**.
 
 **Never blocks your prompts. Never truncates real files or folders you ask to read.**
 
@@ -17,10 +17,14 @@
 [![Zero LLM Cost](https://img.shields.io/badge/API%20cost-%240%20deterministic-f59e0b?style=flat-square)](#why-tokenfat)
 
 ```bash
-npx tokenfat                    # 1. Local autopsy across all 7 AI clients (<2s, offline)
-npx tokenfat --cure --apply     # 2. Install Lossless Compaction Anchors + Digest MCP + Lockfile Shield
-npx tokenfat --digest ./src     # 3. Line-indexed skeleton of a whole folder or huge file (10x smaller)
-npx tokenfat --compare          # 4. Real Before-vs-After proof from your own local logs
+npx tokenfat                                      # 1. Forensic autopsy across 7 AI clients (<2s, offline)
+npx tokenfat --cure --apply                       # 2. Install Anchor v2 (5 clients) + Lockfile Shield (0 default MCP tax)
+npx tokenfat --digest ./src                       # 3. Line-indexed folder skeleton + dep graph (~99% smaller)
+npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff
+npx tokenfat run -- npm test                      # 4. 20+ semantic compressors + lossless `recall`
+npx tokenfat --diet-mcp                           # 5. Preview collapsing heavy stdio MCPs to <=160 tok/turn
+npx tokenfat handoff                              # 6. Zero-LLM <=35-line `.tokenfat-handoff.md` in <150ms
+npx tokenfat gain --compare                       # 7. Real Net Verified Savings (model pricing − self-overhead)
 ```
 
 </div>
@@ -28,8 +32,8 @@ npx tokenfat --compare          # 4. Real Before-vs-After proof from your own lo
 ---
 
 > **`ccusage`** shows your credit card bill.  
-> **`rtk`** aggressively rewrites shell output (easy to hit the "compression trap" or break `permissions.allow`).  
-> **`tokenfat`** fixes the four real reasons long coding sessions burn money—**without ever blocking your messages or truncating real files**: lossless `PreCompact` + `SessionStart` anchors so you can compact freely without amnesia, 10x smaller whole-folder/large-file digests, 0-risk startup-tax cleanup, and real Before-vs-After numbers from your own logs.
+> **`rtk`** aggressively rewrites shell commands (risking the "compression trap" or breaking `permissions.allow`).  
+> **`tokenfat`** eliminates every major source of AI coding token burn **deterministically at `$0` LLM cost**—with **0 default MCP startup tax**, lossless `recall` for compressed logs, exact symbol reads, a 2-tool Lazy MCP Proxy, 5-client lossless compaction anchors, and honest Net Verified Savings that actively subtract `tokenfat`'s own overhead.
 
 ---
 
@@ -55,26 +59,31 @@ npx tokenfat --compare          # 4. Real Before-vs-After proof from your own lo
 
 ---
 
-## Why `tokenfat`?
+## Why `tokenfat`? (Core Architecture)
 
-Most token-saving tools fail in practice for one of three reasons: prompt rules get ignored once context grows, aggressive shell proxies hide stack traces and break permission whitelists, or strict prompt blockers interrupt your flow.
-
-`tokenfat` focuses strictly on deterministic savings that never get in your way:
-
-1. **Lossless Auto-Compaction Anchors (`PreCompact` + `SessionStart(compact)`)**
-   - The main reason sessions bloat past 200K–500K tokens isn't that developers forget `/compact`—it's that compaction drops edited file paths, failed commands, and user constraints, forcing the model to re-read 15 files afterward.
-   - Right before manual `/compact` or auto-compaction, `tokenfat` deterministically extracts a `<=35`-line factual anchor (modified files, recent command errors, explicit user constraints, git status) into `~/.tokenfat/anchors/` (never dirtying `git status`), then re-injects it automatically via `SessionStart(compact)`.
-   - Works across Antigravity / Codex / Gemini CLI too via `npx tokenfat --anchor` and the `tokenfat_anchor` MCP tool.
-2. **Whole-Folder & Large-File Smart Digest (`--digest` + MCP `tokenfat_digest`)**
-   - When you *want* the agent to inspect an entire folder or a huge file, `tokenfat` **never blocks or truncates your read**.
-   - Instead, `tokenfat_digest` scans the whole folder or large file in milliseconds (skipping `.git`, `node_modules`, lockfiles, and binaries) and returns a **line-indexed structural map** (exports, classes, functions, headings, JSON keys, log error line numbers) at **5×–15× fewer tokens**, so the agent sees everything first and opens exact line ranges on demand.
-3. **Zero-Friction Guardrails (Never Blocks Prompts, Never Breaks Whitelists)**
-   - **Zero prompt blocking**: `--strict` hard-blocking was permanently removed in `v0.6.0`. Guard hooks only emit a quiet, non-blocking reminder once per 60K milestone (`180K`, `240K`, `300K`) while silently refreshing your session anchor in the background.
-   - **Lockfile-only Read Shield**: `PreToolUse` blocks accidental full reads of pure machine-generated lockfiles/minified bundles/sourcemaps when no line range is specified—real source files, docs, large JSONs, and directories always pass untouched.
-   - **Bash commands untouched by default**: Preserves 100% of your Claude Code `permissions.allow` rules. If you want live shell log trimming, opt in explicitly with `--shell-diet` (includes **Error Line Indexing** so the model jumps straight to `Errors at raw lines: L42, L189` in `/tmp/tokenfat-logs/`).
-4. **Startup Tax Audit & Verified Before-vs-After Proof (`--compare`)**
-   - Cross-audits configured MCP servers & skills against 30-day real tool logs (including Claude `Skill` / slash commands, underscore MCP names, and Antigravity `call_mcp_tool`) so you can safely archive 0-call zombie skills (`--prune-zombies`, reversible with `--restore-zombies`).
-   - Records your `installedAt` baseline in `~/.tokenfat/install-manifest.json` so `npx tokenfat --compare` measures **real** before-vs-after average context/turn, elephant-session share, cost/session, and logged hook actions—never fabricated percentages.
+1. **Zero Startup Tax by Default (M1)**
+   - `--cure --apply` installs **0 persistent MCP servers by default** and automatically cleans up legacy `tokenfat` MCP entries so `tokenfat` never burns more tokens than it saves.
+   - Hygiene rules are kept ultra-lean (`<=60` tokens); if you explicitly want an MCP interface, `--with-mcp` registers a compact single-tool `tokenfat` router (`<=120` tokens total).
+2. **Real MCP Schema Probing & Safe Zombie Pruning (M2)**
+   - Cross-audits configured MCP servers & skills against real local session logs; opt in with `--probe-mcp` (L2 stdio `initialize` + `tools/list`, 3s timeout, 24h disk cache) for measured tool counts & schema token tax.
+   - Safely archive 0-call zombie skills & MCP servers with `--prune-zombies --apply` or `--prune-mcp --apply` (100% reversible via `--restore-zombies`).
+3. **Net Verified Savings Ledger & Permanent Baselines (M3)**
+   - `tokenfat gain` computes **Net Savings = Direct + Conservative 4-turn Compounding − Self-Overhead** using your actual dominant model pricing, with automatic self-tax diagnostics if legacy MCPs are still active.
+   - `tokenfat --snapshot [label]` freezes baseline metrics permanently in `~/.tokenfat/baselines.json` so `--compare` and `gain --compare` stay accurate even after 30-day client log rotation.
+4. **20+ Semantic Shell Compressors + Lossless Shadow Spill (`run` / `recall`, M4)**
+   - `tokenfat run -- <cmd>` runs commands with exact exit-code passthrough, folds noisy passing test/build/git/pkg/container logs (preserving 100% of errors and verbatim business diffs), and spills full raw output to `~/.tokenfat/spill/` (24h TTL + 20MB ring cap).
+   - Retrieve any exact slice anytime via `tokenfat recall <id|latest> --grep <pat> -C 2` or `--lines 1-80`.
+   - Default `--cure` leaves Bash commands untouched to preserve `permissions.allow`; opt in to automatic shell compression via `--shell-diet`.
+5. **0-Dep Lexer Code Digest & Exact Symbol Reader (`--digest` / `read`, M5)**
+   - Built-in zero-dependency Tier-0 lexer parses TS/JS/Python/Go/Rust/Java/C/C++ accurately across multiline signatures, comments, and nested blocks.
+   - `--digest <path>` builds a line-indexed folder/file skeleton + import dependency graph (`~95%–99%` smaller).
+   - `tokenfat read` extracts exact symbols or line ranges (`file.ts#Symbol`, `file.ts#Class.method`, `file.ts --symbol Name`, `file.ts:10-45`, `--with-imports`, `-C 2`) with fuzzy suggestions if a symbol name misses.
+6. **Lazy MCP Proxy One-Click Diet (`--diet-mcp` / `mcp-proxy`, M6)**
+   - Collapses high-tax stdio MCP servers (`>=1500 tok/turn` by default) behind one `tokenfat-proxy` exposing only **2 meta-tools** (`mcp_search` + `mcp_call`, `<=160 tok/turn` total—cutting MCP startup tax by `90%–99%`).
+   - Upstream servers spawn lazily on first `mcp_call` and are reclaimed automatically after 120s idle. Atomic backup to `~/.tokenfat/mcp-diet-backup.json`; 100% reversible via `--undiet-mcp` or `--uncure`.
+7. **Unified 5-Client Anchor v2 & Zero-LLM `/handoff` (M7)**
+   - Single-source `<=35`-line Anchor v2 (`PreCompact` / `PreCompress` / `SessionStart` hooks across **Claude Code, Antigravity, Codex, Gemini CLI & Cursor**) preserves modified files, decisions, constraints, verification pass/fail state, and exact resume point across compaction without dirtying `git status`.
+   - `tokenfat handoff` combines live git branch/diffstat/commits with Anchor v2 state to write `.tokenfat-handoff.md` locally in `<150ms` at `$0` LLM cost.
 
 ---
 
@@ -82,64 +91,47 @@ Most token-saving tools fail in practice for one of three reasons: prompt rules 
 
 | Client | Mode | Local Sources & Active Integrations |
 | :--- | :--- | :--- |
-| **Claude Code** | Full Forensic + Compaction Anchors + Hooks + Skill + `/handoff` | `~/.claude/projects/**/*.jsonl`, `PreCompact` + `SessionStart(compact)` + non-blocking `UserPromptSubmit` + lockfile `PreToolUse`, secret leak scan |
-| **Antigravity** | Full Forensic + 0-Token Hooks + MCP + Skill | `~/.gemini/antigravity*/brain/*/transcript.jsonl`, `PreInvocation` (`invocationNum === 1`, 0-token `user_markdown`, silent anchor refresh), `PreToolUse`, MCP (`tokenfat_digest`, `tokenfat_anchor`, `tokenfat_audit`) |
-| **Codex (Desktop & CLI)** | Full Forensic + MCP + Skill + `/handoff` | `~/.codex/sessions/**/*.jsonl` + `~/.codex/state_*.sqlite` fallback, `AGENTS.md`, `config.toml` MCP |
-| **Claude Desktop** | Native Chat MCP | Auto-registers `tokenfat` MCP server (`tokenfat_digest`, `tokenfat_anchor`, `tokenfat_audit`, `tokenfat_export_card`) in `claude_desktop_config.json` |
-| **Gemini CLI** | Full Forensic + Skill + `/handoff` | `~/.gemini/tmp/*/chats/*.json(l)`, `GEMINI.md`, `.gemini/commands/handoff.toml` |
+| **Claude Code** | Full Forensic + Anchor v2 + Hooks + `/handoff` + Lazy Proxy | `~/.claude/projects/**/*.jsonl`, `PreCompact` + `SessionStart(compact)` + non-blocking `UserPromptSubmit` + lockfile `PreToolUse`, secret leak scan, `--diet-mcp` |
+| **Antigravity** | Full Forensic + 0-Token Hooks + Anchor v2 + `/handoff` + Lazy Proxy | `~/.gemini/antigravity*/brain/*/transcript.jsonl`, `PreInvocation` (0-token `user_markdown` + silent anchor refresh), `PreToolUse`, `--diet-mcp`, optional single-tool MCP |
+| **Codex (Desktop & CLI)** | Full Forensic + Anchor v2 + `/handoff` + Lazy Proxy | `~/.codex/sessions/**/*.jsonl` + `state_*.sqlite` fallback, `hooks.json`, `AGENTS.md`, `config.toml` (`--diet-mcp` & optional single-tool MCP) |
+| **Gemini CLI** | Full Forensic + Anchor v2 + `/handoff` | `~/.gemini/tmp/*/chats/*.json(l)`, `PreCompress`/`SessionStart` hooks, `GEMINI.md`, `.gemini/commands/handoff.toml` |
+| **Cursor** | Honest Lite + Anchor v2 + `/handoff` | Zero cookie scraping; audits `.cursor/rules` & `state.vscdb` bloat, installs `hooks.json` Anchor v2 & `.cursor/commands/handoff.md` |
+| **Claude Desktop** | Lazy MCP Proxy + Optional Single-Tool MCP | `--diet-mcp` / `--undiet-mcp` in `claude_desktop_config.json`, optional `--with-mcp` |
 | **OpenCode** | Full Forensic | Read-only `opencode.db` (`node:sqlite` on Node >=22.5 or automatic `sqlite3` CLI fallback on Node 20) |
-| **Cursor** | Honest Lite | Zero cookie scraping, zero fake zombie MCPs; audits `.cursor/rules` & `state.vscdb` disk bloat |
 
 ---
 
-## Quick Start & CLI Reference
+## CLI Reference
 
-```bash
-# 1. Instant local autopsy across all detected clients (zero install)
-npx tokenfat
+### First-Class Subcommands
 
-# 2. Build a 10x smaller line-indexed map of an entire folder or large file
-npx tokenfat --digest ./src
-npx tokenfat --digest ./large-spec.md --max-tokens 3000
+| Command | Description |
+| :--- | :--- |
+| `npx tokenfat read <spec> [--symbol <name>] [-i] [-C <n>]` | Exact symbol or line-range reader (`file#Sym`, `file#Class.m`, `file --symbol Sym`, `file:10-45`) |
+| `npx tokenfat run [--compressor <id>] [--raw] -- <cmd...>` | Execute through 20+ semantic compressors (exact exit code + Shadow Spill) |
+| `npx tokenfat recall <id\|latest> [--grep <pat>] [--lines <a-b>]` | Losslessly retrieve slices from Shadow Spill (`recall --list` to browse) |
+| `npx tokenfat gain [--compare] [--days <n\|all>] [--zh]` | Live Net Verified Savings ledger (real model pricing − self-overhead; alias: `--gain`) |
+| `npx tokenfat handoff [--stdout] [--out <f>] [--next <txt>] [--redact]` | Zero-LLM `<=35`-line `.tokenfat-handoff.md` generator in milliseconds (alias: `--handoff`) |
+| `npx tokenfat mcp-proxy [--config <f>] [--idle-ms <n>]` | Run the 2-meta-tool Lazy MCP aggregator proxy (`mcp_search` + `mcp_call`, `<=160 tok`) |
 
-# 3. Preview & install the zero-friction compression suite (detected clients only)
-npx tokenfat --cure
-npx tokenfat --cure --apply
-
-# 4. Extract a <=35-line deterministic lossless session anchor anytime
-npx tokenfat --anchor
-
-# 5. Measure real Before-vs-After impact from your own logs
-npx tokenfat --compare
-
-# 6. Export shareable PNG card or offline interactive HTML drill-down
-npx tokenfat --redact --card tokenfat-card.png
-npx tokenfat --html tokenfat-report.html
-
-# 7. Check active components or roll back 100% cleanly
-npx tokenfat --status
-npx tokenfat --uncure
-```
+### Core Flags
 
 | Flag | Description |
 | :--- | :--- |
 | `--demo` | Run with realistic multi-agent demo dataset |
-| `--digest <path>` | Line-indexed structural skeleton of a folder or large file (`--max-tokens <n>`) |
-| `--anchor [file]` | Extract `<=35`-line lossless anchor from active workspace or explicit transcript |
-| `--compare` / `--since <date>` | Real Before-vs-After comparison against install date or custom ISO date |
-| `--agent <list>` | `all` or comma-separated: `claude,antigravity,codex,gemini,opencode,cursor` |
-| `--days <n>` | Lookback window in days, 1–365 (default: `30`) |
-| `--project <name>` | Filter sessions by project path substring |
+| `--agent <list>` / `--days <n\|all>` / `--project <name>` | Scope forensic audit (`claude,antigravity,gemini,codex,opencode,cursor`; default 30d) |
 | `--lang <en\|zh>` / `--zh` | Switch between English and Chinese |
-| `--card [path]` | Export 2x Retina PNG (or `.svg` fallback) Token Nutrition Facts card |
-| `--html [path]` | Export offline single-file interactive HTML report (with Fattest Sessions curves) |
-| `--status` / `--doctor` | Inspect detected clients, active hooks/MCPs, SQLite engine & Before/After summary |
-| `--cure` / `--apply` | Preview or install compression suite (only for detected clients; manifest-tracked) |
-| `--shell-diet` | Opt-in with `--cure --apply`: error-indexed shell log trimming (default: Bash untouched) |
-| `--prune-zombies` / `--restore-zombies` | Safely archive 0-call unused skills (100% reversible) |
-| `--uncure` | Cleanly roll back all hooks (including `PreCompact`/`SessionStart`), MCPs, hygiene & workspace patches |
-| `--mcp` | Run as a zero-dependency Stdio MCP server |
-| `--redact` / `--json` | Mask prompt snippets / emit machine-readable JSON |
+| `--digest <path>` / `--max-tokens <n>` | Line-indexed folder/file skeleton + dependency graph (0-dep Tier-0 lexer) |
+| `--anchor [file]` | Extract `<=35`-line Anchor v2 snapshot for current workspace or explicit transcript |
+| `--snapshot [label]` / `--compare` / `--since <YYYY-MM-DD>` | Freeze permanent baseline & run Before-vs-After proof immune to 30d log rotation |
+| `--probe-mcp` | Opt-in L2 stdio MCP schema probe (3s timeout, 24h cache) |
+| `--cure` / `--cure --apply` | Preview or install compression suite (0 default MCP; optional `--with-mcp`, `--shell-diet`) |
+| `--diet-mcp [--apply]` / `--undiet-mcp` | Preview/migrate heavy stdio MCPs behind `tokenfat-proxy` (`--min-tokens`, `--servers`) or restore |
+| `--prune-zombies` / `--prune-mcp` / `--restore-zombies` | Safely archive 0-call zombie skills & MCPs (add `--apply`; 100% reversible) |
+| `--status` / `--doctor` | Check clients, hooks, Anchor v2, Lazy MCP Proxy, SQLite engine & live savings |
+| `--uncure` | Cleanly roll back all hooks, `/handoff`, hygiene rules, MCPs, proxy & workspace patches |
+| `--card [file]` / `--html [file]` / `--redact` / `--json` | Export Retina PNG card, offline HTML drill-down, redacted output, or JSON |
+| `--mcp` / `--mcp-legacy-tools` | Run Stdio MCP server (single-tool `tokenfat` router `<=120 tok`, or legacy 6-tool mode) |
 
 ---
 
@@ -147,7 +139,7 @@ npx tokenfat --uncure
 
 - **100% Local**: Only reads local log/config/workspace files on your disk.
 - **Zero Network Calls**: No telemetry, no analytics, no cloud uploads, no browser cookie scraping.
-- **Zero LLM Cost**: Pure deterministic local analysis—runs in `< 2s` and costs **\$0.00**.
+- **Zero LLM Cost**: Pure deterministic local algorithms—runs in `< 2s` and costs **\$0.00**.
 
 ## License
 

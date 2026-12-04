@@ -7,11 +7,13 @@ import { scanAllAgents } from '../parsers/index.js';
 import { runForensicAudit } from '../auditors/index.js';
 import { readLiveActiveSavings } from '../history.js';
 import { exportNutritionCard } from '../renderers/card-svg.js';
-import { digestTarget } from '../digest/index.js';
+import { digestTarget, type DigestEngineMode } from '../digest/index.js';
+import { readTarget } from '../digest/read.js';
 import {
   extractAnchorFromTranscriptFile,
   findAndBuildWorkspaceAnchor,
 } from '../cure/compact-anchor.js';
+import { generateDeterministicHandoff } from '../cure/handoff.js';
 import { formatBytes, formatPct, formatTokens, formatUsd } from '../utils/format.js';
 import { gradeLabel, t } from '../i18n.js';
 
@@ -25,7 +27,59 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const TOOL_DEFINITIONS = [
+export interface McpServerOptions {
+  /** Expose legacy 6-tool schema instead of the compact single-tool `tokenfat` router. */
+  legacyTools?: boolean;
+}
+
+export type RouterAction =
+  | 'audit'
+  | 'cure_plan'
+  | 'export_card'
+  | 'handoff'
+  | 'digest'
+  | 'read'
+  | 'anchor';
+
+const VALID_ROUTER_ACTIONS: readonly RouterAction[] = [
+  'audit',
+  'cure_plan',
+  'export_card',
+  'handoff',
+  'digest',
+  'read',
+  'anchor',
+];
+
+const LEGACY_NAME_TO_ACTION: Record<string, RouterAction> = {
+  tokenfat_audit: 'audit',
+  tokenfat_cure_plan: 'cure_plan',
+  tokenfat_export_card: 'export_card',
+  tokenfat_handoff_template: 'handoff',
+  tokenfat_digest: 'digest',
+  tokenfat_anchor: 'anchor',
+};
+
+export const ROUTER_TOOL_DEFINITIONS = [
+  {
+    name: 'tokenfat',
+    description:
+      'Local token diet router. action+args: digest(path,maxTokens?), read(spec,withImports?), anchor(cwd?), audit(days?), cure_plan, export_card, handoff.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['audit', 'cure_plan', 'export_card', 'handoff', 'digest', 'read', 'anchor'],
+        },
+        args: { type: 'object' },
+      },
+    },
+  },
+];
+
+export const LEGACY_TOOL_DEFINITIONS = [
   {
     name: 'tokenfat_audit',
     description:
@@ -247,7 +301,50 @@ function formatAuditMarkdown(report: ReturnType<typeof runForensicAudit>, lang: 
   return lines.join('\n');
 }
 
-export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<string, unknown> | null> {
+function isLegacyToolsEnabled(opts?: McpServerOptions): boolean {
+  if (typeof opts?.legacyTools === 'boolean') return opts.legacyTools;
+  const env = process.env.TOKENFAT_MCP_LEGACY;
+  return env === '1' || env === 'true';
+}
+
+function resolveRouterAction(
+  toolName: string,
+  rawArgs: Record<string, unknown>
+):
+  | { kind: 'ok'; action: RouterAction; args: Record<string, unknown> }
+  | { kind: 'invalid_action'; message: string }
+  | { kind: 'unknown_tool' } {
+  if (toolName === 'tokenfat') {
+    const rawAction = typeof rawArgs.action === 'string' ? rawArgs.action.trim() : '';
+    const normalized = rawAction === 'handoff_template' ? 'handoff' : rawAction;
+    if (!(VALID_ROUTER_ACTIONS as readonly string[]).includes(normalized)) {
+      return {
+        kind: 'invalid_action',
+        message: `tokenfat requires a valid "action" (${VALID_ROUTER_ACTIONS.join(' | ')}).`,
+      };
+    }
+    const { action: _action, args: nestedArgs, ...topLevelRest } = rawArgs;
+    const mergedArgs: Record<string, unknown> = {
+      ...topLevelRest,
+      ...(nestedArgs && typeof nestedArgs === 'object' && !Array.isArray(nestedArgs)
+        ? (nestedArgs as Record<string, unknown>)
+        : {}),
+    };
+    return { kind: 'ok', action: normalized as RouterAction, args: mergedArgs };
+  }
+
+  const legacyAction = LEGACY_NAME_TO_ACTION[toolName];
+  if (legacyAction) {
+    return { kind: 'ok', action: legacyAction, args: rawArgs };
+  }
+
+  return { kind: 'unknown_tool' };
+}
+
+export async function handleMcpRequest(
+  req: JsonRpcRequest,
+  opts?: McpServerOptions
+): Promise<Record<string, unknown> | null> {
   const { id, method, params } = req;
 
   // JSON-RPC 2.0: Notifications (requests without `id`) MUST NEVER receive a response!
@@ -274,25 +371,47 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
   }
 
   if (method === 'tools/list') {
+    const tools = isLegacyToolsEnabled(opts) ? LEGACY_TOOL_DEFINITIONS : ROUTER_TOOL_DEFINITIONS;
     return {
       jsonrpc: '2.0',
       id,
-      result: { tools: TOOL_DEFINITIONS },
+      result: { tools },
     };
   }
 
   if (method === 'tools/call') {
     const toolName = String(params?.name ?? '');
-    const args = (params?.arguments && typeof params.arguments === 'object'
+    const rawArgs = (params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
       ? params.arguments
       : {}) as Record<string, unknown>;
+
+    const resolved = resolveRouterAction(toolName, rawArgs);
+    if (resolved.kind === 'unknown_tool') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32601, message: `Unknown tool: ${toolName}` },
+      };
+    }
+    if (resolved.kind === 'invalid_action') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: resolved.message }],
+        },
+      };
+    }
+
+    const { action, args } = resolved;
     const lang: Lang = args.lang === 'zh' ? 'zh' : 'en';
     const days = typeof args.days === 'number' && args.days > 0 ? Math.min(365, Math.round(args.days)) : 30;
     const redact = args.redact !== false;
     const homeDir = getHomeDir();
 
     try {
-      if (toolName === 'tokenfat_digest') {
+      if (action === 'digest') {
         const target = typeof args.path === 'string' ? args.path.trim() : '';
         if (!target) {
           return {
@@ -300,7 +419,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
             id,
             result: {
               isError: true,
-              content: [{ type: 'text', text: 'tokenfat_digest requires a non-empty "path" argument.' }],
+              content: [{ type: 'text', text: 'tokenfat digest requires a non-empty "path" argument.' }],
             },
           };
         }
@@ -308,7 +427,9 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
           typeof args.maxTokens === 'number' && Number.isFinite(args.maxTokens)
             ? args.maxTokens
             : 4000;
-        const digest = digestTarget(target, { maxTokens, lang });
+        const engine: DigestEngineMode | undefined =
+          args.engine === 'lexer' || args.engine === 'auto' ? args.engine : undefined;
+        const digest = digestTarget(target, { maxTokens, lang, engine });
         return {
           jsonrpc: '2.0',
           id,
@@ -316,11 +437,55 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         };
       }
 
-      if (toolName === 'tokenfat_anchor') {
+      if (action === 'read') {
+        const spec =
+          typeof args.spec === 'string' && args.spec.trim()
+            ? args.spec.trim()
+            : typeof args.path === 'string' && args.path.trim()
+              ? args.path.trim()
+              : '';
+        if (!spec) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'tokenfat read requires a non-empty "spec" argument (e.g. "src/file.ts#Symbol" or "src/file.ts:10-45").',
+                },
+              ],
+            },
+          };
+        }
+        const context =
+          typeof args.context === 'number' && Number.isFinite(args.context)
+            ? args.context
+            : undefined;
+        const withImports = Boolean(args.withImports);
+        const maxTokens =
+          typeof args.maxTokens === 'number' && Number.isFinite(args.maxTokens)
+            ? args.maxTokens
+            : undefined;
+        const engine: DigestEngineMode | undefined =
+          args.engine === 'lexer' || args.engine === 'auto' ? args.engine : undefined;
+        const readRes = readTarget(spec, { context, withImports, maxTokens, engine, lang });
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            ...(readRes.ok || readRes.slices.length > 0 ? {} : { isError: true }),
+            content: [{ type: 'text', text: readRes.output }],
+          },
+        };
+      }
+
+      if (action === 'anchor') {
         const explicitPath =
           typeof args.transcriptPath === 'string' ? args.transcriptPath.trim() : '';
         if (explicitPath) {
-          const anchor = extractAnchorFromTranscriptFile(explicitPath);
+          const anchor = extractAnchorFromTranscriptFile(explicitPath, { lang });
           if (!anchor) {
             return {
               jsonrpc: '2.0',
@@ -340,7 +505,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         const cwd =
           typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
         const project = typeof args.project === 'string' ? args.project.trim() : undefined;
-        const lookup = findAndBuildWorkspaceAnchor(homeDir, cwd, project);
+        const lookup = findAndBuildWorkspaceAnchor(homeDir, cwd, project, { lang });
         if (!lookup.found || !lookup.anchor) {
           return {
             jsonrpc: '2.0',
@@ -366,31 +531,33 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         };
       }
 
-      if (toolName === 'tokenfat_handoff_template') {
-        const text =
+      if (action === 'handoff') {
+        const cwd =
+          typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+        const outPath = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : undefined;
+        const nextStep = typeof args.next === 'string' && args.next.trim() ? args.next.trim() : undefined;
+        const write = args.write === true;
+        const handoff = generateDeterministicHandoff({
+          homeDir,
+          cwd,
+          outPath,
+          write,
+          nextStep,
+          redact,
+          lang,
+        });
+        const footer =
           lang === 'zh'
-            ? [
-                '请将当前会话进展浓缩写入工作区根目录 `.tokenfat-handoff.md`（严格 <= 35 行），仅包含：',
-                '1. **目标（Goal）**：1-2 句话说明正在做的事。',
-                '2. **已完成与关键文件（Done & Files）**：改过哪些文件、定下哪些核心决策。',
-                '3. **坑与约束（Gotchas）**：必须记住的坑/环境限制。',
-                '4. **下一步（Exact Next Step）**：新会话第一件要做的具体动作。',
-                '',
-                '写完后请立即新开会话 / `/clear`，只发：`读 .tokenfat-handoff.md，从下一步继续`。',
-              ].join('\n')
-            : [
-                'Write a compact <=35-line `.tokenfat-handoff.md` in workspace root with ONLY:',
-                '1. **Goal**: 1-2 sentences on what we are building/fixing.',
-                '2. **Done & Modified Files**: Key files touched and locked decisions.',
-                '3. **Gotchas / Constraints**: Critical bugs or env details.',
-                '4. **Exact Next Step**: Single concrete action for the fresh session.',
-                '',
-                'Then run `/clear` or start a new chat with: `Read .tokenfat-handoff.md and continue from Exact Next Step.`',
-              ].join('\n');
+            ? write
+              ? `\n已写入 \`.tokenfat-handoff.md\`（${handoff.lines} 行，零 LLM 成本）。执行 \`/clear\` 后发送：\`读取 .tokenfat-handoff.md，从下一步继续。\``
+              : `\n提示：在终端运行 \`npx tokenfat handoff --zh\` 可零模型成本直接写入 \`.tokenfat-handoff.md\`（或传 \`write: true\`）。`
+            : write
+              ? `\nWrote \`.tokenfat-handoff.md\` (${handoff.lines} lines, $0 LLM cost). Run \`/clear\` then send: \`Read .tokenfat-handoff.md and continue from Exact Next Step.\``
+              : `\nTip: Run \`npx tokenfat handoff\` locally to write \`.tokenfat-handoff.md\` at $0 LLM cost (or pass \`write: true\`).`;
         return {
           jsonrpc: '2.0',
           id,
-          result: { content: [{ type: 'text', text }] },
+          result: { content: [{ type: 'text', text: `${handoff.markdown.trimEnd()}${footer}` }] },
         };
       }
 
@@ -416,7 +583,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
       );
       report.liveSavings = readLiveActiveSavings(homeDir, days);
 
-      if (toolName === 'tokenfat_audit') {
+      if (action === 'audit') {
         return {
           jsonrpc: '2.0',
           id,
@@ -424,7 +591,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         };
       }
 
-      if (toolName === 'tokenfat_cure_plan') {
+      if (action === 'cure_plan') {
         const rx = report.prescription;
         const lines: string[] = [
           `## 💊 tokenfat ${t(lang, 'Diet & Active Cure Plan', '个性化瘦身与治疗处方')}`,
@@ -440,8 +607,8 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         lines.push(
           t(
             lang,
-            'Run `npx tokenfat --cure --apply` in terminal to install Guard Hooks + `/handoff` + Context Hygiene across detected clients.',
-            '在终端运行 `npx tokenfat --cure --apply --zh` 即可为本机已安装的客户端装上实时防大象守卫 + `/handoff` 无痛换场 + 防复利纪律。'
+            'Run `npx tokenfat --cure --apply` in terminal to install Guard Hooks + `/handoff` + Context Hygiene (0 persistent MCP by default; add `--with-mcp` for opt-in MCP).',
+            '在终端运行 `npx tokenfat --cure --apply --zh` 即可安装防大象守卫 + `/handoff` + 精简卫生纪律（默认 0 常驻 MCP 零开局税；如需 MCP 可加 `--with-mcp`）。'
           )
         );
         return {
@@ -451,14 +618,14 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
         };
       }
 
-      if (toolName === 'tokenfat_export_card') {
+      if (action === 'export_card') {
         const rawOut =
           typeof args.outputPath === 'string' && args.outputPath.trim()
             ? args.outputPath.trim()
             : path.join(homeDir, 'tokenfat-card.png');
-        const resolved = resolveWritableOutputPath(rawOut, homeDir);
-        fs.mkdirSync(path.dirname(resolved), { recursive: true });
-        const exported = await exportNutritionCard(report, lang, resolved);
+        const resolvedOut = resolveWritableOutputPath(rawOut, homeDir);
+        fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+        const exported = await exportNutritionCard(report, lang, resolvedOut);
         return {
           jsonrpc: '2.0',
           id,
@@ -505,7 +672,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
  * Starts the zero-dependency JSON-RPC 2.0 Stdio MCP server.
  * Supports BOTH standard MCP newline-delimited JSON and case-insensitive Content-Length framed messages.
  */
-export function startMcpStdioServer(): void {
+export function startMcpStdioServer(opts?: McpServerOptions): void {
   let buffer = Buffer.alloc(0);
   let useContentLengthFraming = false;
 
@@ -527,7 +694,7 @@ export function startMcpStdioServer(): void {
       sendResponse({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       return;
     }
-    const resp = await handleMcpRequest(req);
+    const resp = await handleMcpRequest(req, opts);
     if (resp) sendResponse(resp);
   }
 

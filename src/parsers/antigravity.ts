@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ConfiguredMcpServer,
   NormalizedSession,
   NormalizedTurn,
   StaticConfigItem,
@@ -15,11 +16,31 @@ import {
   safeStat,
   walkFiles,
 } from '../utils/paths.js';
+import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
 
 export interface AntigravityStaticContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'antigravity'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
   skills: Array<{ agent: 'antigravity'; name: string; sourcePath: string; estimatedTokens: number }>;
+}
+
+/**
+ * Antigravity transcripts sometimes store string tool arguments JSON-stringified a second time
+ * (e.g. `args.Path === '"/Users/alice/repo/file.ts"'`). Unwrap cleanly when valid JSON string.
+ */
+function unwrapPossiblyJsonString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string' && parsed.trim()) return parsed.trim();
+    } catch {
+      // Keep original if not valid JSON
+    }
+  }
+  return trimmed;
 }
 
 /**
@@ -110,30 +131,28 @@ export function parseAntigravityTranscriptContent(
         const resultText = typeof gen?.content === 'string' ? gen.content : '';
 
         const filePath =
-          typeof args.Path === 'string'
-            ? args.Path
-            : typeof args.file_path === 'string'
-              ? args.file_path
-              : typeof args.path === 'string'
-                ? args.path
-                : undefined;
+          unwrapPossiblyJsonString(args.Path) ??
+          unwrapPossiblyJsonString(args.file_path) ??
+          unwrapPossiblyJsonString(args.path);
         const command =
-          typeof args.CommandLine === 'string'
-            ? args.CommandLine
-            : typeof args.command === 'string'
-              ? args.command
-              : undefined;
+          unwrapPossiblyJsonString(args.CommandLine) ??
+          unwrapPossiblyJsonString(args.command);
 
         if (filePath && projectName.startsWith('agy:')) {
-          const normalized = filePath.replace(/\\/g, '/');
+          const normalized = filePath.replace(/^"+|"+$/g, '').replace(/\\/g, '/');
           const parts = normalized.split('/').filter(Boolean);
           // Skip home/system prefixes (/Users/<user>/..., /home/<user>/..., C:/Users/<user>/...)
           const skipRoots = new Set(['users', 'home', 'var', 'tmp', 'private', 'etc', 'opt']);
           let idx = 0;
           if (/^[a-z]:$/i.test(parts[0] ?? '')) idx = 1;
           if (skipRoots.has((parts[idx] ?? '').toLowerCase())) idx += 2;
-          const candidate = parts[idx];
-          if (candidate && !candidate.startsWith('.') && candidate.toLowerCase() !== 'library') {
+          const candidate = parts[idx]?.replace(/^"+|"+$/g, '').trim();
+          if (
+            candidate &&
+            !candidate.startsWith('.') &&
+            candidate.toLowerCase() !== 'library' &&
+            /[a-zA-Z0-9\u4e00-\u9fff]/.test(candidate)
+          ) {
             projectName = candidate;
           }
         }
@@ -263,37 +282,46 @@ export function scanAntigravityStatic(homeDir: string, cwd: string): Antigravity
   const mcpPath = path.join(cfgDir, 'mcp_config.json');
   const mcpText = safeReadText(mcpPath);
   if (mcpText && mcpText.trim()) {
-    try {
-      const json = JSON.parse(mcpText) as Record<string, unknown>;
-      const servers = json.mcpServers as Record<string, unknown> | undefined;
-      if (servers && typeof servers === 'object') {
-        const names = Object.keys(servers);
-        for (const name of names) {
-          if (!seenMcp.has(name)) {
-            seenMcp.add(name);
-            mcpServers.push({
-              agent: 'antigravity',
-              name,
-              sourcePath: mcpPath,
-              estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-            });
-          }
-        }
-        if (names.length > 0) {
-          items.push({
-            agent: 'antigravity',
-            kind: 'mcp',
-            name: '~/.gemini/config/mcp_config.json',
-            path: mcpPath,
-            bytes: Buffer.byteLength(mcpText, 'utf8'),
-            estimatedTokens: names.reduce((s, n) => s + estimateMcpSchemaTokens(n), 0),
-            serverCount: names.length,
-            mcpServers: names,
-          });
-        }
+    const json = parseJsonObjectLenient(mcpText);
+    const servers = json?.mcpServers;
+    if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
+      const resolvedPath = path.resolve(mcpPath);
+      const activeNames: string[] = [];
+      for (const [name, rawVal] of Object.entries(servers as Record<string, unknown>)) {
+        const parsed = parseJsonMcpServerEntry(rawVal);
+        if (parsed.disabled) continue;
+        const dedupKey = `antigravity\0${name}\0${resolvedPath}`;
+        if (seenMcp.has(dedupKey)) continue;
+        seenMcp.add(dedupKey);
+        activeNames.push(name);
+        mcpServers.push({
+          agent: 'antigravity',
+          name,
+          sourcePath: mcpPath,
+          estimatedSchemaTokens: estimateMcpSchemaTokens(name),
+          configFormat: 'json',
+          configKeyPath: 'mcpServers',
+          command: parsed.command,
+          args: parsed.args,
+          env: parsed.env,
+          url: parsed.url,
+          disabled: false,
+          rawEntry: parsed.rawEntry,
+          measurementSource: 'heuristic',
+        });
       }
-    } catch {
-      // ignore invalid or empty JSON
+      if (activeNames.length > 0) {
+        items.push({
+          agent: 'antigravity',
+          kind: 'mcp',
+          name: '~/.gemini/config/mcp_config.json',
+          path: mcpPath,
+          bytes: Buffer.byteLength(mcpText, 'utf8'),
+          estimatedTokens: activeNames.reduce((s, n) => s + estimateMcpSchemaTokens(n), 0),
+          serverCount: activeNames.length,
+          mcpServers: activeNames,
+        });
+      }
     }
   }
 

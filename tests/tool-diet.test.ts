@@ -6,35 +6,46 @@ import { describe, expect, it } from 'vitest';
 import {
   installToolDietHooks,
   readLiveActiveSavings,
+  recallSpill,
   shouldAutoDietCommand,
   uninstallToolDietHooks,
 } from '../src/index.js';
 
 describe('Live PreToolUse Auto-Diet (Shell Trimmer + Huge-File Shield + Savings Counter)', () => {
-  it('matches known verbose commands while strictly skipping piped, redirected, compact, or non-whitelisted commands', () => {
+  it('matches known verbose commands (including M4 semantic git diff & pkg installs) while strictly skipping piped, redirected, compact, follow/watch, or non-whitelisted commands', () => {
     expect(shouldAutoDietCommand('npm test')).toBe(true);
     expect(shouldAutoDietCommand('cd /tmp/app && pytest -v')).toBe(true);
     expect(shouldAutoDietCommand('git log')).toBe(true);
     expect(shouldAutoDietCommand('find src -type f')).toBe(true);
+    // M4 semantic compressors safely handle read-only git diff (lockfiles only) & package installs
+    expect(shouldAutoDietCommand('git diff HEAD~5')).toBe(true);
+    expect(shouldAutoDietCommand('npm install')).toBe(true);
+    expect(shouldAutoDietCommand('pnpm install')).toBe(true);
+    expect(shouldAutoDietCommand('uv sync')).toBe(true);
+    expect(shouldAutoDietCommand('npx biome check .')).toBe(true);
+    expect(shouldAutoDietCommand('node --test')).toBe(true);
+    expect(shouldAutoDietCommand('docker build .')).toBe(true);
+    expect(shouldAutoDietCommand('kubectl describe pod/api')).toBe(true);
 
-    // Must NEVER touch diffs, installs, follow/watch streams, piped, compact, or unrelated commands
-    expect(shouldAutoDietCommand('git diff HEAD~5')).toBe(false);
-    expect(shouldAutoDietCommand('npm install')).toBe(false);
+    // Must NEVER touch follow/watch streams, piped, redirected, compact, or unrelated commands
     expect(shouldAutoDietCommand('docker logs -f my-app')).toBe(false);
     expect(shouldAutoDietCommand('kubectl logs --follow pod/api')).toBe(false);
     expect(shouldAutoDietCommand('vitest --watch')).toBe(false);
     expect(shouldAutoDietCommand('npm test | tail -n 50')).toBe(false);
     expect(shouldAutoDietCommand('git diff --stat')).toBe(false);
+    expect(shouldAutoDietCommand('git status -s')).toBe(false);
     expect(shouldAutoDietCommand('npm test > out.log')).toBe(false);
     expect(shouldAutoDietCommand('rm -rf /tmp/foo')).toBe(false);
     expect(shouldAutoDietCommand('echo hello')).toBe(false);
     expect(shouldAutoDietCommand('TOKENFAT_RAW=1 npm test')).toBe(false);
   });
 
-  it('trim-exec.mjs preserves exact failure exit code, keeps key error lines, saves full log, and records live savings', () => {
+  it('trim-exec.mjs preserves exact failure exit code, keeps key error lines, writes Shadow Spill, and records live savings', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tokenfat-trim-'));
     try {
-      const { trimExecPath } = installToolDietHooks(tmpHome);
+      const { trimExecPath, usedBundledTrimExec } = installToolDietHooks(tmpHome);
+      expect(trimExecPath).toBe(path.join(tmpHome, '.tokenfat', 'hooks', 'trim-exec.mjs'));
+      expect(usedBundledTrimExec).toBe(true);
 
       // Generate a 400-line verbose output with an error in the middle and exit code 1
       const noisyCmd = `node -e 'for(let i=1;i<=400;i++){ if(i===200) console.log("FAIL src/auth.test.ts: expected 200 got 500"); else console.log("verbose test log line #" + i + " " + "x".repeat(40)); } process.exit(1);'`;
@@ -46,21 +57,25 @@ describe('Live PreToolUse Auto-Diet (Shell Trimmer + Huge-File Shield + Savings 
 
       // Exact exit code preserved!
       expect(res.status).toBe(1);
-      // Key error line preserved!
-      expect(res.stdout).toContain('FAIL src/auth.test.ts: expected 200 got 500');
-      // Digest much shorter than raw (~24KB -> <6KB)
+      // Key error line with 1-based line index preserved!
+      expect(res.stdout).toContain('[L200] FAIL src/auth.test.ts: expected 200 got 500');
+      // Digest much shorter than raw (~24KB -> <4KB)
       expect(res.stdout.length).toBeLessThan(6500);
-      expect(res.stdout).toContain('[tokenfat auto-diet: trimmed 401 lines');
 
-      // Error Line Indexing + full raw log exists on disk
-      expect(res.stdout).toContain('Errors at raw lines: 200');
-      const logMatch = /Full log[^:]*:\s*(\S+\.log)/.exec(res.stdout);
-      expect(logMatch).not.toBeNull();
-      expect(fs.existsSync(logMatch![1])).toBe(true);
-      expect(fs.readFileSync(logMatch![1], 'utf8')).toContain('verbose test log line #250');
-      fs.unlinkSync(logMatch![1]);
+      // Compact M4 recall handle + lossless Shadow Spill inside tmpHome/.tokenfat/spill/<id>.log
+      const recallMatch = /\[tokenfat: [\d,]+t → [\d,]+t \(-\d+%\) · \S+ \| recall: tokenfat recall ([a-f0-9]{8}) /.exec(
+        res.stdout
+      );
+      expect(recallMatch).not.toBeNull();
+      const spillId = recallMatch![1];
+      const spillFile = path.join(tmpHome, '.tokenfat', 'spill', `${spillId}.log`);
+      expect(fs.existsSync(spillFile)).toBe(true);
 
-      // Live savings recorded cleanly
+      const recalled = recallSpill(spillId, { homeDir: tmpHome, grep: 'line #250' });
+      expect(recalled.found).toBe(true);
+      expect(recalled.content).toContain('verbose test log line #250');
+
+      // Live savings recorded cleanly in tmpHome (never polluting real ~/)
       const savings = readLiveActiveSavings(tmpHome, 30);
       expect(savings).toBeDefined();
       expect(savings!.eventsCount).toBe(1);

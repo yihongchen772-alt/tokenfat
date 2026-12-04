@@ -10,6 +10,18 @@ import {
 } from '../utils/paths.js';
 import { injectHygieneIntoFile, removeHygieneFromFile } from './hygiene-rules.js';
 import { DEFAULT_GUARD_CONFIG, formatNodeHookCommand, type GuardConfig } from './guard-hook.js';
+import { LEGACY_TOOL_DEFINITIONS } from '../mcp/server.js';
+import { estimateTokens } from '../utils/tokens.js';
+
+export const LEGACY_TOKENFAT_MCP_TOKENS = estimateTokens(JSON.stringify(LEGACY_TOOL_DEFINITIONS));
+
+export interface ClientIntegrationOptions {
+  lang?: Lang;
+  detected?: DetectedClients;
+  enableShellRewrite?: boolean;
+  /** Opt-in: register the compact single-tool `tokenfat` MCP router (default: false = 0 persistent MCP tax). */
+  enableMcp?: boolean;
+}
 
 export interface ClientInstallResult {
   antigravity: string[];
@@ -19,6 +31,8 @@ export interface ClientInstallResult {
   geminiCli: string[];
   skippedWarnings: string[];
   createdHygieneFiles: string[];
+  removedLegacyMcps: string[];
+  removedLegacyMcpTokensSaved: number;
 }
 
 export interface ClientUninstallResult {
@@ -94,11 +108,7 @@ function buildTokenfatSkillMd(cliPath: string | undefined, lang: Lang = 'en'): s
   const langFlag = lang === 'zh' ? ' --zh' : '';
   return `---
 name: tokenfat
-description: >-
-  Invisible context compression, whole-folder & large-file smart digest, lossless
-  compaction anchors, startup tax audit, and before-vs-after savings across Claude Code,
-  Antigravity, Codex, Gemini CLI, OpenCode, and Cursor. Use when auditing token usage,
-  digesting large folders/files, refreshing compaction anchors, or checking savings.
+description: Local token waste audit, folder/file digest, lossless session anchors, and before/after savings via CLI (or optional MCP).
 ---
 
 # tokenfat — Smart Digest, Lossless Anchors & Context Diet Skill
@@ -106,60 +116,61 @@ description: >-
 <!-- installed by tokenfat -->
 
 1. **Whole-folder & large-file inspection (NEVER refuse or skip)**:
-   - When the user asks to read a whole folder or a large file, call MCP tool \`tokenfat_digest\` (or run \`${runCmd} --digest <path>\`) first to get a complete line-indexed structural map at ~10x fewer tokens, then read exact needed sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
+   - Run \`${runCmd} --digest <path>\` first to get a complete line-indexed structural map at ~10x fewer tokens, then read exact needed sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
 2. **Forensic token audit & startup tax**:
-   - If MCP tools (\`tokenfat_audit\`, \`tokenfat_digest\`, \`tokenfat_anchor\`, \`tokenfat_cure_plan\`, \`tokenfat_export_card\`) are available, call them directly!
-   - Otherwise run the local zero-network CLI:
+   - Run the local zero-network CLI:
      \`\`\`bash
      ${runCmd}${langFlag} --redact
      \`\`\`
+   - Note: MCP is opt-in (\`--with-mcp\`, 0 persistent MCP by default). If the optional \`tokenfat\` MCP router tool is connected, you may also call \`tokenfat({ action: "digest" | "anchor" | "audit" | "cure_plan" | "export_card" | "handoff", args })\`.
 3. **Verified Before-vs-After savings & health**:
    \`\`\`bash
    ${runCmd}${langFlag} --compare
    ${runCmd}${langFlag} --status
    \`\`\`
-4. **Lossless session anchor & shareable Nutrition Facts card**:
+4. **Lossless session anchor v2, zero-LLM handoff & shareable Nutrition Facts card**:
    \`\`\`bash
    ${runCmd} --anchor
+   ${runCmd}${langFlag} handoff
    ${runCmd}${langFlag} --redact --card ~/tokenfat-card.png
    \`\`\`
 5. Always highlight concrete, 0-risk savings first (Startup Tax from 0-call Zombie MCPs/Skills, Elephant Sessions >180K, Tool Compounding Bombs, Cache Miss spikes).
 `;
 }
 
-const HANDOFF_SKILL_MD = `---
+function buildHandoffSkillMd(cliPath: string | undefined, lang: Lang = 'en'): string {
+  const runCmd = cliPath ? `node "${cliPath}" handoff` : 'npx tokenfat handoff';
+  const langFlag = lang === 'zh' ? ' --zh' : '';
+  return `---
 name: handoff
-description: >-
-  Write an ultra-compact <=35-line .tokenfat-handoff.md snapshot so the user can
-  painlessly start a fresh conversation / run /clear without losing context.
-  Use whenever the user asks for a handoff, context reset, or fresh session summary.
+description: Generate <=35-line .tokenfat-handoff.md locally at 0 LLM cost before /clear.
 ---
 
-# Painless Context Handoff
+# Zero-LLM Context Handoff
 
 <!-- installed by tokenfat -->
 
-Summarize our current working state into a crisp file named \`.tokenfat-handoff.md\` in the workspace root (**strictly <= 35 lines**):
+Prefer deterministic ZERO-LLM local generation first (milliseconds, $0 model tokens):
 
-1. **Goal**: 1–2 sentences on what we are building/solving.
-2. **Done & Modified Files**: Bullet list of key files touched and decisions locked in.
-3. **Gotchas / Constraints**: Critical bugs, paths, or rules to avoid repeating mistakes.
-4. **Exact Next Step**: The single concrete action to run immediately in the fresh session.
+1. Run in shell:
+   \`\`\`bash
+   ${runCmd}${langFlag}
+   \`\`\`
+   (Add \`--next "<exact next step>"\` if a specific next action is known, or \`--redact\` for privacy.)
+2. Verify \`.tokenfat-handoff.md\` was written (**strictly <= 35 lines**). Only patch 1 line if a crucial unwritten detail is missing.
+3. Fallback (ONLY if the CLI is unavailable): summarize Goal, Done & Modified Files, Gotchas/Constraints, and Exact Next Step into \`.tokenfat-handoff.md\` (<= 35 lines).
 
-After writing \`.tokenfat-handoff.md\`, tell the user in 2 lines:
+Then tell the user in 2 lines:
 - Open a fresh chat / run \`/clear\` now (drops context from 200K+ back to ~2K tokens)
 - Send: \`Read .tokenfat-handoff.md and continue from Exact Next Step.\`
 `;
+}
 
-const ANTIGRAVITY_HYGIENE_RULE_MD = `# Context Hygiene (managed by tokenfat)
-
+export const ANTIGRAVITY_HYGIENE_RULE_MD = `# Token Hygiene
 <!-- installed by tokenfat -->
-
-To prevent Context Rot and token compounding waste while fully supporting large-file and whole-folder tasks:
-- **Large files & whole folders (NEVER refuse or skip)**: When the user asks to inspect a whole folder or a large file, start with \`tokenfat_digest\` (or \`npx tokenfat --digest <path>\`) for a complete line-indexed map at ~10x fewer tokens, then read exact target sections in full — or delegate full-text deep reads to a subagent so 100% of the content is covered without permanently bloating the main chat.
-- **Avoid log compounding bombs**: Never dump full verbose test/build logs into the main conversation; pipe verbose commands through \`| tail -n 60\` or show failing lines only.
-- **Skip machine-generated junk**: Avoid full-reading lockfiles (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`Cargo.lock\`) or minified bundles/sourcemaps (\`*.min.js\`, \`*.map\`).
-- **Prevent Elephant Sessions**: When a conversation grows long or switches tasks, suggest \`handoff\` (\`.tokenfat-handoff.md\`) + a fresh chat (or \`/compact\` with auto-anchor).
+- Large dir/file: \`npx tokenfat --digest <path>\` first.
+- Long logs: \`| tail -n 60\` or errors only.
+- Skip lockfiles, \`*.min.*\`, \`*.map\`.
 `;
 
 /**
@@ -384,17 +395,33 @@ function mergeMcpJson(
   return { updated: true };
 }
 
-function removeFromMcpJson(configPath: string): boolean {
+function removeFromMcpJson(configPath: string): { removed: boolean; warning?: string } {
+  if (!fs.existsSync(configPath)) return { removed: false };
   const parsed = safeReadJsonObject(configPath);
-  if (!parsed.ok || !parsed.exists) return false;
+  if (!parsed.ok) {
+    // Preserve JSONC/commented files untouched; only warn if file actually references a tokenfat MCP entry
+    try {
+      const raw = fs.readFileSync(configPath, 'utf8');
+      if (/["']tokenfat["']\s*:/.test(raw)) {
+        return {
+          removed: false,
+          warning: `Skipped removing legacy tokenfat MCP from ${configPath} to preserve existing file: ${parsed.error}`,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { removed: false };
+  }
+  if (!parsed.exists) return { removed: false };
   const json = parsed.data;
   const mcpServers = json.mcpServers as Record<string, unknown> | undefined;
   if (mcpServers && typeof mcpServers === 'object' && 'tokenfat' in mcpServers) {
     delete mcpServers.tokenfat;
     fs.writeFileSync(configPath, JSON.stringify(json, null, 2) + '\n', 'utf8');
-    return true;
+    return { removed: true };
   }
-  return false;
+  return { removed: false };
 }
 
 const CODEX_MCP_START = '# tokenfat:mcp:start';
@@ -435,27 +462,84 @@ function removeCodexTomlMcp(tomlPath: string): boolean {
   const current = fs.readFileSync(tomlPath, 'utf8');
   const sIdx = current.indexOf(CODEX_MCP_START);
   const eIdx = current.indexOf(CODEX_MCP_END);
-  if (sIdx === -1 || eIdx === -1 || eIdx <= sIdx) return false;
+  if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
+    const before = current.slice(0, sIdx).replace(/\n+$/, '');
+    const after = current.slice(eIdx + CODEX_MCP_END.length).replace(/^\n+/, '');
+    const next = [before, after].filter(Boolean).join('\n\n');
+    fs.writeFileSync(tomlPath, next ? next + '\n' : '', 'utf8');
+    return true;
+  }
 
-  const before = current.slice(0, sIdx).replace(/\n+$/, '');
-  const after = current.slice(eIdx + CODEX_MCP_END.length).replace(/^\n+/, '');
-  const next = [before, after].filter(Boolean).join('\n\n');
-  fs.writeFileSync(tomlPath, next ? next + '\n' : '', 'utf8');
+  // Fallback: safely strip unmarked legacy [mcp_servers.tokenfat] (and any [mcp_servers.tokenfat.*] sub-tables)
+  if (!/^\s*\[mcp_servers\.tokenfat(?:\.[^\]]+)?\]\s*(?:#.*)?$/m.test(current)) {
+    return false;
+  }
+
+  const lines = current.split(/\r?\n/);
+  const out: string[] = [];
+  let skipping = false;
+  let pendingComments: string[] = [];
+  let removedAny = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isTableHeader =
+      /^\[\[?\s*[A-Za-z0-9_."'-]+(?:\s*\.\s*[A-Za-z0-9_."'-]+)*\s*\]?\]\s*(?:#.*)?$/.test(trimmed);
+    const isTokenfatTable = /^\[mcp_servers\.tokenfat(?:\.[^\]]+)?\]\s*(?:#.*)?$/.test(trimmed);
+
+    if (isTokenfatTable) {
+      skipping = true;
+      removedAny = true;
+      pendingComments = [];
+      continue;
+    }
+
+    if (skipping) {
+      if (isTableHeader) {
+        skipping = false;
+        const trailingComments = pendingComments.filter((l) => l.trim().startsWith('#'));
+        if (out.length > 0 && out[out.length - 1].trim() !== '') {
+          out.push('');
+        }
+        if (trailingComments.length > 0) {
+          out.push(...trailingComments);
+        }
+        pendingComments = [];
+        out.push(line);
+      } else if (trimmed === '') {
+        pendingComments = [];
+      } else if (trimmed.startsWith('#')) {
+        pendingComments.push(line);
+      } else {
+        pendingComments = [];
+      }
+      continue;
+    }
+
+    out.push(line);
+  }
+
+  if (!removedAny) return false;
+  const cleaned = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  fs.writeFileSync(tomlPath, cleaned ? cleaned + '\n' : '', 'utf8');
   return true;
 }
 
 /**
  * Installs tokenfat seamlessly across detected clients ONLY:
- * 1. Antigravity (~/.gemini/config/: Skills, Rule, PreInvocation Guard Hook, PreToolUse Hook, MCP Server)
- * 2. Codex (~/.codex/: Skills, /handoff prompt, AGENTS.md hygiene, config.toml MCP Server)
- * 3. Claude Desktop (claude_desktop_config.json MCP Server)
+ * 1. Antigravity (~/.gemini/config/: Skills, Rule, PreInvocation Guard Hook, PreToolUse Hook; opt-in MCP via --with-mcp)
+ * 2. Codex (~/.codex/: Skills, /handoff prompt, AGENTS.md hygiene; opt-in config.toml MCP via --with-mcp)
+ * 3. Claude Desktop (opt-in claude_desktop_config.json MCP via --with-mcp)
  * 4. Claude Code (~/.claude/skills/tokenfat/SKILL.md)
  * 5. Gemini CLI (~/.gemini/skills/tokenfat/SKILL.md)
+ *
+ * By default (`enableMcp: false`), registers 0 persistent MCP servers (0 startup schema tax)
+ * and safely removes any legacy v0.6.x `tokenfat` MCP entry from detected clients.
  */
 export function installCrossClientIntegrations(
   homeDir: string,
   config: GuardConfig = DEFAULT_GUARD_CONFIG,
-  opts?: { lang?: Lang; detected?: DetectedClients; enableShellRewrite?: boolean }
+  opts?: ClientIntegrationOptions
 ): ClientInstallResult {
   const res: ClientInstallResult = {
     antigravity: [],
@@ -465,15 +549,19 @@ export function installCrossClientIntegrations(
     geminiCli: [],
     skippedWarnings: [],
     createdHygieneFiles: [],
+    removedLegacyMcps: [],
+    removedLegacyMcpTokensSaved: 0,
   };
 
   const lang = opts?.lang ?? 'en';
   const detected = opts?.detected ?? detectInstalledClients(homeDir);
+  const enableMcp = opts?.enableMcp === true;
   const launchSpec = resolveMcpLaunchSpec();
   const nodeBin = resolveStableNodeBin();
   const localCliJs =
     launchSpec.args[0] && launchSpec.args[0].endsWith('cli.js') ? launchSpec.args[0] : undefined;
   const skillMd = buildTokenfatSkillMd(localCliJs, lang);
+  const handoffSkillMd = buildHandoffSkillMd(localCliJs, lang);
 
   // 1. Antigravity (~/.gemini/config/)
   const agyCfg = getAntigravityConfigDir(homeDir);
@@ -486,7 +574,7 @@ export function installCrossClientIntegrations(
 
     const agyHandoff = path.join(agyCfg, 'skills', 'handoff', 'SKILL.md');
     fs.mkdirSync(path.dirname(agyHandoff), { recursive: true });
-    fs.writeFileSync(agyHandoff, HANDOFF_SKILL_MD, 'utf8');
+    fs.writeFileSync(agyHandoff, handoffSkillMd, 'utf8');
     res.antigravity.push(agyHandoff);
 
     // Rule
@@ -521,7 +609,7 @@ export function installCrossClientIntegrations(
         ],
         PreToolUse: [
           {
-            matcher: opts?.enableShellRewrite === false ? 'read_file' : 'run_command|read_file',
+            matcher: opts?.enableShellRewrite === true ? 'run_command|read_file' : 'read_file',
             hooks: [
               {
                 type: 'command',
@@ -536,11 +624,17 @@ export function installCrossClientIntegrations(
       res.antigravity.push(hooksJsonPath);
     }
 
-    // MCP server in ~/.gemini/config/mcp_config.json
+    // Opt-in MCP server in ~/.gemini/config/mcp_config.json (default: 0 persistent MCP + auto-clean legacy)
     const agyMcp = path.join(agyCfg, 'mcp_config.json');
-    const mcpRes = mergeMcpJson(agyMcp, launchSpec);
-    if (mcpRes.updated) res.antigravity.push(agyMcp);
-    else if (mcpRes.warning) res.skippedWarnings.push(mcpRes.warning);
+    if (enableMcp) {
+      const mcpRes = mergeMcpJson(agyMcp, launchSpec);
+      if (mcpRes.updated) res.antigravity.push(agyMcp);
+      else if (mcpRes.warning) res.skippedWarnings.push(mcpRes.warning);
+    } else {
+      const cleanRes = removeFromMcpJson(agyMcp);
+      if (cleanRes.removed) res.removedLegacyMcps.push(agyMcp);
+      else if (cleanRes.warning) res.skippedWarnings.push(cleanRes.warning);
+    }
   }
 
   // 2. Codex (~/.codex/)
@@ -553,12 +647,12 @@ export function installCrossClientIntegrations(
 
     const codexHandoffSkill = path.join(codexDir, 'skills', 'handoff', 'SKILL.md');
     fs.mkdirSync(path.dirname(codexHandoffSkill), { recursive: true });
-    fs.writeFileSync(codexHandoffSkill, HANDOFF_SKILL_MD, 'utf8');
+    fs.writeFileSync(codexHandoffSkill, handoffSkillMd, 'utf8');
     res.codex.push(codexHandoffSkill);
 
     const codexPrompt = path.join(codexDir, 'prompts', 'handoff.md');
     fs.mkdirSync(path.dirname(codexPrompt), { recursive: true });
-    fs.writeFileSync(codexPrompt, HANDOFF_SKILL_MD, 'utf8');
+    fs.writeFileSync(codexPrompt, handoffSkillMd, 'utf8');
     res.codex.push(codexPrompt);
 
     const codexAgentsMd = path.join(codexDir, 'AGENTS.md');
@@ -567,17 +661,27 @@ export function installCrossClientIntegrations(
     if (hStatus === 'created') res.createdHygieneFiles.push(codexAgentsMd);
 
     const codexToml = path.join(codexDir, 'config.toml');
-    if (mergeCodexTomlMcp(codexToml, launchSpec)) {
-      res.codex.push(codexToml);
+    if (enableMcp) {
+      if (mergeCodexTomlMcp(codexToml, launchSpec)) {
+        res.codex.push(codexToml);
+      }
+    } else if (removeCodexTomlMcp(codexToml)) {
+      res.removedLegacyMcps.push(codexToml);
     }
   }
 
   // 3. Claude Desktop (claude_desktop_config.json)
   const claudeDesktopCfg = getClaudeDesktopConfigPath(homeDir);
   if (detected.claudeDesktop) {
-    const mcpRes = mergeMcpJson(claudeDesktopCfg, launchSpec);
-    if (mcpRes.updated) res.claudeDesktop.push(claudeDesktopCfg);
-    else if (mcpRes.warning) res.skippedWarnings.push(mcpRes.warning);
+    if (enableMcp) {
+      const mcpRes = mergeMcpJson(claudeDesktopCfg, launchSpec);
+      if (mcpRes.updated) res.claudeDesktop.push(claudeDesktopCfg);
+      else if (mcpRes.warning) res.skippedWarnings.push(mcpRes.warning);
+    } else {
+      const cleanRes = removeFromMcpJson(claudeDesktopCfg);
+      if (cleanRes.removed) res.removedLegacyMcps.push(claudeDesktopCfg);
+      else if (cleanRes.warning) res.skippedWarnings.push(cleanRes.warning);
+    }
   }
 
   // 4. Claude Code Skill (~/.claude/skills/tokenfat/SKILL.md)
@@ -597,6 +701,8 @@ export function installCrossClientIntegrations(
     fs.writeFileSync(gmSkill, skillMd, 'utf8');
     res.geminiCli.push(gmSkill);
   }
+
+  res.removedLegacyMcpTokensSaved = res.removedLegacyMcps.length * LEGACY_TOKENFAT_MCP_TOKENS;
 
   return res;
 }
@@ -660,10 +766,10 @@ export function uninstallCrossClientIntegrations(
 
   // MCP configs
   const agyMcp = path.join(agyCfg, 'mcp_config.json');
-  if (removeFromMcpJson(agyMcp)) removed.push(`${agyMcp} (tokenfat MCP)`);
+  if (removeFromMcpJson(agyMcp).removed) removed.push(`${agyMcp} (tokenfat MCP)`);
 
   const claudeDesktopCfg = getClaudeDesktopConfigPath(homeDir);
-  if (removeFromMcpJson(claudeDesktopCfg)) removed.push(`${claudeDesktopCfg} (tokenfat MCP)`);
+  if (removeFromMcpJson(claudeDesktopCfg).removed) removed.push(`${claudeDesktopCfg} (tokenfat MCP)`);
 
   const codexToml = path.join(codexDir, 'config.toml');
   if (removeCodexTomlMcp(codexToml)) removed.push(`${codexToml} (tokenfat MCP)`);

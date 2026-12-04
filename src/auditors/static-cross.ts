@@ -12,8 +12,6 @@ export interface StaticCrossAuditResult {
   totalWastedCostUsd: number;
 }
 
-const TOKENFAT_SELF_ASSETS = new Set(['tokenfat', 'handoff']);
-
 /**
  * Cross-audits static MCP servers & Skills against actual historical tool calls & prompts.
  * Exposes "Zombie MCPs" and "Zombie Skills" configured in dotfiles/repos that were called
@@ -78,9 +76,8 @@ export function auditStaticCrossReference(
   let totalWastedCostUsd = 0;
 
   for (const mcp of staticAudit.configuredMcpServers) {
+    if (mcp.disabled) continue;
     const lowerName = mcp.name.toLowerCase();
-    // Never accuse tokenfat's own MCP server right after installation
-    if (TOKENFAT_SELF_ASSETS.has(lowerName)) continue;
 
     const key = `${mcp.agent}:${lowerName}`;
     const calls = mcpCallCounts.get(key) ?? 0;
@@ -118,6 +115,10 @@ export function auditStaticCrossReference(
       estimatedTokensPerSession: mcp.estimatedSchemaTokens,
       callsInWindow: 0,
       estimatedWastedCostUsd: wastedCostUsd,
+      toolCount: mcp.toolCount,
+      measurementSource: mcp.measurementSource ?? 'heuristic',
+      configFormat: mcp.configFormat,
+      configKeyPath: mcp.configKeyPath,
     });
     totalWastedTokens += wastedTokens;
     totalWastedCostUsd += wastedCostUsd;
@@ -125,8 +126,6 @@ export function auditStaticCrossReference(
 
   for (const skill of staticAudit.configuredSkills) {
     const lowerName = skill.name.toLowerCase();
-    // Never flag or self-archive tokenfat's own installed helper skills!
-    if (TOKENFAT_SELF_ASSETS.has(lowerName)) continue;
 
     const key = `${skill.agent}:${lowerName}`;
     const refs = skillReferenceCounts.get(key) ?? 0;

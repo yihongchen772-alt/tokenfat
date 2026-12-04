@@ -82,12 +82,12 @@ export function buildDietPrescription(
       titleEn: `Stop Bash log compounding bombs (save ~${formatUsd(recommendedRtkSavingsUsd)}/mo)`,
       titleZh: `拦截 Bash 终端日志复利爆炸（预计月省 ${formatUsd(recommendedRtkSavingsUsd)}）`,
       detailEn:
-        'Giant test/build outputs are being re-read for 10–30 turns. Pipe verbose commands through `| tail -n 60`, or enable tokenfat PreToolUse Auto-Diet (`npx tokenfat --cure --apply`) to auto-trim verbose logs while preserving exit codes and full `/tmp/tokenfat-logs/` copies.',
+        'Giant test/build outputs are being re-read for 10–30 turns. Pipe verbose commands through `| tail -n 60`, or enable opt-in PreToolUse Shell Diet (`npx tokenfat --cure --apply --shell-diet`) to auto-trim verbose logs while preserving exit codes and full `/tmp/tokenfat-logs/` copies.',
       detailZh:
-        '大段测试/构建日志被后续十几轮对话反复携带。给高频命令加 `| tail -n 60`，或运行 `npx tokenfat --cure --apply` 开启内置 PreToolUse 日志瘦身（保留精确退出码与完整日志兜底）。',
+        '大段测试/构建日志被后续十几轮对话反复携带。给高频命令加 `| tail -n 60`，或运行 `npx tokenfat --cure --apply --shell-diet` 开启内置 PreToolUse 日志瘦身（保留精确退出码与完整日志兜底）。',
       estimatedMonthlySavingsUsd: recommendedRtkSavingsUsd,
       autoApplicable: false,
-      commandHint: 'npx tokenfat --cure --apply',
+      commandHint: 'npx tokenfat --cure --apply --shell-diet',
     });
   }
 
@@ -147,20 +147,28 @@ export function buildDietPrescription(
     });
   }
 
-  // 4. Zombie MCP & Skill Cleanup
+  // 4. Zombie MCP & Skill Cleanup (100% lossless & reversible via --prune-mcp / --prune-zombies + --restore-zombies)
   const zombieMcps = report.zombieAssets.filter((z) => z.kind === 'mcp');
   if (zombieMcps.length > 0) {
     const zombieSavings = zombieMcps.reduce((s, z) => s + z.estimatedWastedCostUsd, 0) * monthScale;
     const names = zombieMcps.slice(0, 6).map((z) => z.name).join(', ');
+    const hasLegacyTokenfat = zombieMcps.some((z) => z.name.toLowerCase() === 'tokenfat');
     actions.push({
       id: 'prune-zombie-mcps',
       priority: 1,
-      titleEn: `Disable ${zombieMcps.length} Zombie MCP server(s) with 0 calls in ${report.windowDays}d`,
-      titleZh: `清理 ${zombieMcps.length} 个过去 ${report.windowDays} 天 0 次调用的僵尸 MCP`,
-      detailEn: `Unused servers (${names}) still inflate system tool schemas. Disable them or enable deferred tool loading.`,
-      detailZh: `这些 MCP（${names}）从未被调用却默默占上下文开局税，建议移除或改为按需加载。`,
+      titleEn: `Archive ${zombieMcps.length} Zombie MCP server(s) with 0 calls in ${report.windowDays}d`,
+      titleZh: `一键可逆清理 ${zombieMcps.length} 个过去 ${report.windowDays} 天 0 次调用的僵尸 MCP`,
+      detailEn: hasLegacyTokenfat
+        ? `Unused servers (${names}) still inflate system tool schemas. Run \`npx tokenfat --prune-mcp --apply\` (or \`npx tokenfat --cure --apply --prune-zombies\`) to safely back up to ~/.tokenfat/archived-mcps.json and remove them (100% reversible via \`--restore-zombies\`).`
+        : `Unused servers (${names}) still inflate system tool schemas. Run \`npx tokenfat --prune-mcp --apply\` (or \`--prune-zombies --apply\` for Skills + MCPs) to back up to ~/.tokenfat/archived-mcps.json and remove them cleanly (restore anytime with \`--restore-zombies\`).`,
+      detailZh: hasLegacyTokenfat
+        ? `这些 MCP（${names}）从未被调用却默默占上下文开局税。运行 \`npx tokenfat --prune-mcp --apply\`（或 \`npx tokenfat --cure --apply --prune-zombies\`）可备份至 ~/.tokenfat/archived-mcps.json 并安全移除（随时 \`--restore-zombies\` 无损还原）。`
+        : `这些 MCP（${names}）从未被调用却默默占上下文开局税。运行 \`npx tokenfat --prune-mcp --apply\`（或 \`--prune-zombies --apply\` 同时清理 Skill+MCP）可安全可逆归档（随时 \`--restore-zombies\` 无损还原）。`,
       estimatedMonthlySavingsUsd: zombieSavings,
-      autoApplicable: false,
+      autoApplicable: true,
+      commandHint: hasLegacyTokenfat
+        ? 'npx tokenfat --cure --apply --prune-zombies'
+        : 'npx tokenfat --prune-mcp --apply',
     });
   }
 

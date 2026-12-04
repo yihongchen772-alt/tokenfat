@@ -2,9 +2,9 @@
 
 # ⚡ tokenfat
 
-**面向 AI 编程工具的无感上下文压缩套件与本地 Token 浪费法医体检。**
+**面向 AI 编程工具的零摩擦上下文压缩套件、Lazy MCP 瘦身代理与本地 Token 浪费法医体检。**
 
-100% 纯本地、零联网、0 API 费用：集 **长对话「零失忆自动压缩」闭环（`PreCompact` + `SessionStart`）**、**整文件夹/大文件行号骨架摘要（`--digest` / MCP `tokenfat_digest`）**、**开机固定税体检**、**真实前后账单对比（`--compare`）** 与 **Apple Health 营养成分表卡片** 于一体，支持 **Claude Code、Antigravity、Codex、Claude 桌面端、Gemini CLI、OpenCode 与 Cursor**。
+100% 纯本地、零联网、0 API 费用：集 **默认 0 常驻 MCP 零开局税**、**实时净省账本（`gain` + `--snapshot` + `--compare`）**、**20+ 终端语义压缩器与无损回溯（`run` / `recall`）**、**0 依赖词法骨架摘要与符号直读（`--digest` / `read`）**、**Lazy MCP Proxy 一键瘦身（`--diet-mcp` / `mcp-proxy`）**、**5 端统一 Anchor v2 与零模型成本 `/handoff`** 以及 **Apple Health 营养成分表卡片** 于一体，支持 **Claude Code、Antigravity、Codex、Claude 桌面端、Gemini CLI、OpenCode 与 Cursor**。
 
 **永不拦截你发消息。绝不截断你要读的正经大文件或整个文件夹。**
 
@@ -17,10 +17,14 @@
 [![Zero LLM Cost](https://img.shields.io/badge/模型费用-%240%20纯确定性算法-f59e0b?style=flat-square)](#为什么需要-tokenfat)
 
 ```bash
-npx tokenfat --zh                 # 1. 两秒离线体检 7 端本地日志，揪出真实浪费
-npx tokenfat --zh --cure --apply  # 2. 安装零失忆自动压缩锚点 + 整目录摘要 MCP + 锁文件防护
-npx tokenfat --digest ./src       # 3. 毫秒级生成整文件夹/大文件带行号骨架地图（体积缩 10 倍）
-npx tokenfat --zh --compare       # 4. 用你自己的真实日志看装前 vs 装后对比
+npx tokenfat --zh                                 # 1. 两秒离线体检 7 端本地日志，揪出真实浪费
+npx tokenfat --cure --apply --zh                  # 2. 安装 5 端 Anchor v2 + 锁文件防护（默认 0 常驻 MCP 税）
+npx tokenfat --digest ./src                       # 3. 整目录带行号骨架 + 依赖拓扑地图（体积缩 95%–99%）
+npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff
+npx tokenfat run -- npm test                      # 4. 20+ 语义压缩器 + 无损落盘 `recall` 回溯
+npx tokenfat --diet-mcp --zh                      # 5. 预览把高税 stdio MCP 收拢到 <=160 tok/turn 代理
+npx tokenfat handoff --zh                         # 6. 毫秒级 0 模型成本生成 <=35 行 `.tokenfat-handoff.md`
+npx tokenfat gain --compare --zh                  # 7. 查看真实净省账本（真实单价 − 自身开局税 + 前后对比）
 ```
 
 </div>
@@ -29,7 +33,7 @@ npx tokenfat --zh --compare       # 4. 用你自己的真实日志看装前 vs �
 
 > **`ccusage`** 只告诉你账单总额；  
 > **`rtk`** 激进改写终端命令，容易把报错截丢引发“压缩陷阱”或击穿权限白名单；  
-> **`tokenfat`** 专注解决长对话里真正烧钱的四个漏洞——**永不拦人发消息、绝不乱切正经文件**：压缩前后自动锚点防失忆、整文件夹/大文件 10 倍瘦身骨架地图、0 风险开机税减脂、以及拿你真实日志算出来的前后对比证据。
+> **`tokenfat`** 用纯确定性本地算法（`$0` 模型费）把长对话烧钱的根因逐层治干净：**默认 0 常驻 MCP 开局税**、无损 `recall` 的终端语义压缩、毫秒级符号直读、把高税 MCP 缩 90%+ 的 Lazy MCP Proxy、5 端零失忆压缩锚点，以及**主动扣除自身开销**的真实净省账本。
 
 ---
 
@@ -55,26 +59,31 @@ npx tokenfat --zh --compare       # 4. 用你自己的真实日志看装前 vs �
 
 ---
 
-## 为什么需要 `tokenfat`？
+## 为什么需要 `tokenfat`？（七大核心能力）
 
-大多数省 token 方案实际用起来不好用，通常踩了三个坑：纯 Prompt 规则聊长了模型自己忘；激进代理乱砍命令输出导致报错丢了反而多跑几轮；或者搞硬拦截打断你正常发消息。
-
-`tokenfat`（`v0.6.0`）只保留**有确定依据、不打断干活、实打实省钱**的四件事：
-
-1. **长对话「零失忆自动压缩」闭环（`PreCompact` + `SessionStart(compact)`）**
-   - 长对话拖到 200K–500K 的核心原因，不是大家不想 `/compact`，而是怕压完后 AI 失忆、又把十几个文件重新读一遍。
-   - 在手动 `/compact` 或自动压缩触发前，`tokenfat` 毫秒级从当前日志确定性抽出 `<=35` 行硬事实（实际改过的文件、最近失败命令与报错、你明确说过的约束、当前 git 状态），存入 `~/.tokenfat/anchors/`（绝不弄脏项目 `git status`）；压缩完成后由 `SessionStart(compact)` **自动注回新上下文**。
-   - Antigravity / Codex / Gemini CLI 同样支持随时通过 `npx tokenfat --anchor` 或 MCP 工具 `tokenfat_anchor` 一键取用。
-2. **整文件夹 / 大文件行号骨架摘要（`--digest` + MCP `tokenfat_digest`）**
-   - 当你的真实需求就是让 AI 看整个文件夹或大文件时，`tokenfat` **绝不拦截、绝不强行截成 200 行**。
-   - 而是提供 `tokenfat_digest`：毫秒级扫描整目录或大文件（自动跳过 `.git`、`node_modules`、锁文件与二进制），生成**带精确行号的全量符号/标题/结构地图**（比全文小 5–15 倍），让 AI 先看全貌，再精准按行深读或派子代理细看，既满足大文件需求又不撑爆主对话。
-3. **极克制的防膨胀护栏（绝不拦你发消息、绝不击穿白名单）**
-   - **彻底移除发消息硬拦截**：`v0.6.0` 永久取消 `--strict` 拒发消息机制；长对话提醒改为 **60K 阶梯去重**（180K / 240K / 300K 各轻提醒一次，并静默刷新锚点），绝不每轮刷屏。
-   - **仅挡锁文件的温和读保护**：`PreToolUse` 只挡未指定行号的 `package-lock.json` / `*.min.js` / `*.map` 全量误读，所有正经源码、文档、大 JSON 和整目录 100% 原样放行。
-   - **默认不改写 Bash 命令**：完全保留你原有的 `permissions.allow` 权限白名单；如需开启实时日志压缩，可显式加 `--shell-diet`（带 **报错行号索引** `Errors at raw lines: L42, L189`，完整日志落盘 `/tmp/tokenfat-logs/`，杜绝压缩陷阱）。
-4. **开机固定税减脂 & 真实前后对比（`--compare`）**
-   - 交叉比对静态配置与 30 天真实日志（精准识别 Claude `Skill`、下划线 MCP 与 Antigravity `call_mcp_tool`），找出每轮对话白交开机税的 0 调用僵尸配置，支持 `--prune-zombies` 安全归档（随时 `--restore-zombies` 还原）。
-   - 安装时在 `~/.tokenfat/install-manifest.json` 记下基线时间，`npx tokenfat --zh --compare` 用你自己的真实日志对比安装前后的单轮平均上下文、大象会话占比和单会话成本——样本不足时如实提示，绝不编数据。
+1. **默认 0 常驻 MCP，严守零开局税红线（M1）**
+   - `--cure --apply` 默认注册 **0 个常驻 MCP**，并自动清理旧版遗留 `tokenfat` MCP，确保工具自身绝不“省小钱花大钱”。
+   - 全局防复利纪律压至 `<=60` token；如需显式接入 MCP，可用 `--with-mcp` 启用极简单工具路由（`<=120` token）。
+2. **真实 stdio MCP 探测与僵尸配置安全归档（M2）**
+   - 静态配置 × 历史日志交叉审计，加 `--probe-mcp` 可对本地 stdio MCP 执行真实 `tools/list` 探测（3 秒超时，24h 缓存），精确计量开局 Schema 税。
+   - 支持 `--prune-zombies --apply` / `--prune-mcp --apply` 安全归档 0 调用僵尸 Skill 与 MCP，随时 `--restore-zombies` 100% 无损还原。
+3. **真实净省账本 `gain` 与永久冻结基线（M3）**
+   - `tokenfat gain --zh` 按你实际主力模型单价核算 **净省收益 = 直接截省 + 保守 4 轮复利 − 自身启动税**，若检测到旧版常驻 MCP 还会主动告警止血。
+   - `tokenfat --snapshot [标签]` 将基线永久写入 `~/.tokenfat/baselines.json`，彻底免疫 30 天日志滚动；随时 `gain --compare --zh` 或 `--compare --zh` 查看真实前后对比。
+4. **20+ 终端语义压缩器 + 无损落盘回溯（`run` / `recall`，M4）**
+   - `tokenfat run -- <cmd>` 严格透传退出码，智能折叠测试/构建/Git/包管理/容器冗长日志（100% 保留报错行与正经代码 diff），完整原文落盘 `~/.tokenfat/spill/`（24h TTL + 20MB 环形上限）。
+   - 随时用 `tokenfat recall latest --grep FAIL -C 2` 或 `--lines 1-80` 精确召回任意片段。
+   - `--cure` 默认不改写 Bash 命令、保留 `permissions.allow` 白名单；需要实时自动压缩可显式传 `--shell-diet`。
+5. **0 依赖词法骨架摘要 & 符号级精准直读（`--digest` / `read`，M5）**
+   - 内置零依赖 Tier-0 词法状态机，精准解析 TS/JS/Python/Go/Rust/Java/C/C++ 多行签名、注释与嵌套作用域。
+   - `--digest <path>` 毫秒级输出整目录/大文件精确行区间与依赖拓扑图（体积直降 95%–99%）。
+   - `tokenfat read` 支持按符号或行区间精准直读（`file#Symbol`、`file#Class.method`、`file --symbol Name`、`file:10-45`、`--with-imports`），输错符号时自动给模糊候选建议。
+6. **Lazy MCP Proxy 一键瘦身（`--diet-mcp` / `mcp-proxy`，M6）**
+   - 一键把高开局税 stdio MCP（默认 `>=1500 tok/turn`）托管到单个 `tokenfat-proxy`，对模型仅暴露 **`mcp_search` + `mcp_call` 2 个元工具（`<=160 tok/turn`）**，每轮 MCP 开局税直降 **90%–99%**。
+   - 上游 MCP 首次调用才懒启动，空闲 120 秒自动回收；迁移前原子备份至 `~/.tokenfat/mcp-diet-backup.json`，随时 `--undiet-mcp` 或 `--uncure` 无损还原。
+7. **5 端统一 Anchor v2 与零模型成本 `/handoff`（M7）**
+   - 单一真源 `<=35` 行 Anchor v2（统一覆盖 **Claude Code、Antigravity、Codex、Gemini CLI、Cursor** 的 `PreCompact`/`PreCompress`/`SessionStart`），压缩前后自动保留变更文件、决策、约束与验证状态，绝不弄脏 `git status`。
+   - `tokenfat handoff --zh` 结合实时 git 分支/diffstat/近期提交与 Anchor v2，毫秒级零 LLM 费用生成 `.tokenfat-handoff.md`，`/clear` 后一秒接续干活。
 
 ---
 
@@ -82,42 +91,55 @@ npx tokenfat --zh --compare       # 4. 用你自己的真实日志看装前 vs �
 
 | 客户端 | 支持形态 | 核心能力 |
 | :--- | :--- | :--- |
-| **Claude Code** | 深度法医 + 无损压缩锚点 + 温和 Hook + Skill + `/handoff` | 原生 `PreCompact` + `SessionStart(compact)` 双向锚点、阶梯非阻塞提醒、锁文件 `PreToolUse`、明文密钥红灯 |
-| **Antigravity** | 深度法医 + **0 Token 守卫** + `PreToolUse` + MCP + Skill | 扫本地 `antigravity*/brain/*/transcript.jsonl`，`invocationNum === 1` 阶梯提醒 + 静默锚点刷新 + MCP（含 `tokenfat_digest` / `tokenfat_anchor`） |
-| **Codex（桌面端 & CLI）** | 深度法医 + MCP + Skill + `/handoff` | 兼容 rollout JSONL（心跳去重）+ `~/.codex/state_*.sqlite` 兜底，自动接入 `config.toml` MCP |
-| **Claude 桌面客户端** | 原生对话框 MCP | 自动注册 `claude_desktop_config.json`，对话里直接调 `tokenfat_digest` / `tokenfat_anchor` / `tokenfat_audit` |
-| **Gemini CLI** | 深度法医 + Skill + `/handoff` | 兼容 JSON/JSONL、拆分 `thoughts`/`cached`、安装 `.toml` 版 `/handoff` |
+| **Claude Code** | 深度法医 + Anchor v2 + 温和 Hook + `/handoff` + Lazy Proxy | 原生 `PreCompact` + `SessionStart(compact)`、阶梯非阻塞提醒、锁文件 `PreToolUse`、明文密钥红灯、`--diet-mcp` |
+| **Antigravity** | 深度法医 + **0 Token 守卫** + Anchor v2 + `/handoff` + Lazy Proxy | 扫本地 `antigravity*/brain/*/transcript.jsonl`，`PreInvocation` 0 Token 提醒 + 静默锚点刷新、`--diet-mcp`、可选单工具 MCP |
+| **Codex（桌面端 & CLI）** | 深度法医 + Anchor v2 + `/handoff` + Lazy Proxy | 兼容 rollout JSONL + `state_*.sqlite` 兜底、`hooks.json`、`AGENTS.md`、`config.toml`（`--diet-mcp` 与可选单工具 MCP） |
+| **Gemini CLI** | 深度法医 + Anchor v2 + `/handoff` | 兼容 JSON/JSONL、`PreCompress`/`SessionStart` 锚点、`GEMINI.md`、`.gemini/commands/handoff.toml` |
+| **Cursor** | 诚实 Lite + Anchor v2 + `/handoff` | 绝不扒 Cookie；审计规则与 `state.vscdb` 体积、安装 `hooks.json` Anchor v2 与 `.cursor/commands/handoff.md` |
+| **Claude 桌面客户端** | Lazy MCP Proxy + 可选单工具 MCP | `claude_desktop_config.json` 一键 `--diet-mcp` / `--undiet-mcp` 及可选 `--with-mcp` |
 | **OpenCode** | 深度法医 | 只读 `opencode.db`（Node >=22.5 用 `node:sqlite`，Node 20 自动降级 `sqlite3` CLI） |
-| **Cursor** | 诚实 Lite 模式 | 绝不扒 Cookie、绝不伪造僵尸 MCP；审计规则体积与 `state.vscdb` 磁盘膨胀 |
 
 ---
 
-## 快速开始
+## 常用命令速查
 
 ```bash
 # 1. 一键全机离线体检（免安装）
-npx tokenfat --zh
+npx tokenfat --zh --days 30
 
-# 2. 整文件夹 / 大文件行号骨架摘要（体积省 80%+，不漏文件）
+# 2. 整目录/大文件行号骨架 + 符号精准直读
 npx tokenfat --digest ./src
-npx tokenfat --digest ./large-doc.md --max-tokens 3000
+npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff --with-imports
+npx tokenfat read src/cli.ts:1-60
 
-# 3. 一键安装无感自动压缩套件（仅作用于本机已检测客户端，永不拦人）
-npx tokenfat --zh --cure --apply
+# 3. 20+ 语义命令压缩 + Shadow Spill 无损召回
+npx tokenfat run -- npm test
+npx tokenfat recall --list
+npx tokenfat recall latest --grep FAIL -C 2
 
-# 4. 随时提取 <=35 行确定性无损会话锚点
+# 4. 实时净省账本 & 永久基线前后对比
+npx tokenfat gain --zh
+npx tokenfat gain --compare --zh
+npx tokenfat --snapshot pre-refactor
+
+# 5. 一键安装无感压缩套件（默认 0 常驻 MCP，永不拦人）
+npx tokenfat --cure --zh
+npx tokenfat --cure --apply --zh
+
+# 6. Lazy MCP Proxy 一键给高税 MCP 瘦身（先预览再应用，随时无损还原）
+npx tokenfat --diet-mcp --zh
+npx tokenfat --diet-mcp --apply --zh
+npx tokenfat --undiet-mcp --zh
+
+# 7. 毫秒级零模型成本交接快照 & 5 端无损锚点
+npx tokenfat handoff --zh --redact
 npx tokenfat --anchor
 
-# 5. 查看真实安装前后对比报告
-npx tokenfat --zh --compare
-
-# 6. 导出隐私打码 PNG 卡片或离线交互式 HTML 报告
+# 8. 导出隐私打码 PNG 卡片 / 离线 HTML 报告 / 检查状态 / 100% 无痕卸载
 npx tokenfat --zh --redact --card tokenfat-card.png
 npx tokenfat --zh --html tokenfat-report.html
-
-# 7. 检查安装状态或随时 100% 无痕卸载还原
-npx tokenfat --zh --status
-npx tokenfat --zh --uncure
+npx tokenfat --status --zh
+npx tokenfat --uncure --zh
 ```
 
 ---

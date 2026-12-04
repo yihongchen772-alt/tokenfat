@@ -7,6 +7,7 @@ import { scanGeminiSessions, scanGeminiStatic } from './gemini-cli.js';
 import { scanCodexSessions, scanCodexStatic } from './codex.js';
 import { scanOpenCodeSessions, scanOpenCodeStatic } from './opencode.js';
 import { scanCursorLite } from './cursor-lite.js';
+import { enrichStaticAuditWithMcpMeasurements } from '../auditors/mcp-probe.js';
 import { getCursorStateDbCandidates, getOpenCodeDbCandidates } from '../utils/paths.js';
 import { getSqliteEngineStatus } from '../utils/sqlite.js';
 
@@ -66,7 +67,7 @@ export async function scanAllAgents(options: ScanOptions): Promise<ScanBundle> {
 
   if (wanted.has('opencode')) {
     sessions.push(...(await scanOpenCodeSessions(options.homeDir, cutoffMs, options.projectPath)));
-    const st = scanOpenCodeStatic(options.homeDir);
+    const st = scanOpenCodeStatic(options.homeDir, options.cwd);
     staticAudit.items.push(...st.items);
     staticAudit.configuredMcpServers.push(...st.mcpServers);
   }
@@ -76,6 +77,24 @@ export async function scanAllAgents(options: ScanOptions): Promise<ScanBundle> {
     staticAudit.items.push(...cur.items);
     staticAudit.configuredMcpServers.push(...cur.mcpServers);
     staticAudit.cursorDisk = cur.diskHealth;
+  }
+
+  // Deduplicate configuredMcpServers by (agent, name, resolved sourcePath)
+  const seenMcpKeys = new Set<string>();
+  staticAudit.configuredMcpServers = staticAudit.configuredMcpServers.filter((srv) => {
+    if (srv.disabled) return false;
+    const key = `${srv.agent}\0${srv.name}\0${path.resolve(srv.sourcePath)}`;
+    if (seenMcpKeys.has(key)) return false;
+    seenMcpKeys.add(key);
+    return true;
+  });
+
+  // Two-tier zero-side-effect MCP schema measurement (L1 disk/24h cache always on; L2 stdio probe opt-in via --probe-mcp)
+  if (!options.demo && staticAudit.configuredMcpServers.length > 0) {
+    await enrichStaticAuditWithMcpMeasurements(staticAudit, {
+      homeDir: options.homeDir,
+      enableStdioProbe: options.probeMcp === true,
+    });
   }
 
   // Warn clearly if a local SQLite DB exists (OpenCode/Codex/Cursor) on Node <22.5 without sqlite3 CLI

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ConfiguredMcpServer,
   NormalizedSession,
   NormalizedTurn,
   SecretLeakFinding,
@@ -10,17 +11,19 @@ import type {
 import { addUsage, calculateUsageCost, emptyUsage } from '../pricing.js';
 import { estimateMcpSchemaTokens, estimateTokens } from '../utils/tokens.js';
 import {
+  getClaudeDesktopConfigPath,
   getClaudeProjectsDir,
   projectNameFromPath,
   safeReadText,
   safeStat,
   walkFiles,
 } from '../utils/paths.js';
+import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
 import { redactText } from '../utils/format.js';
 
 export interface StaticContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'claude'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
   skills: Array<{ agent: 'claude'; name: string; sourcePath: string; estimatedTokens: number }>;
   secretLeaks: SecretLeakFinding[];
 }
@@ -416,10 +419,14 @@ export function scanClaudeStatic(homeDir: string, cwd: string): StaticContributi
   const skills: StaticContribution['skills'] = [];
   const secretLeaks: SecretLeakFinding[] = [];
   const seenMcp = new Set<string>();
+  const seenFiles = new Set<string>();
 
   function addDocFile(filePath: string, kind: StaticConfigItem['kind'], name: string): void {
+    const resolved = path.resolve(filePath);
+    if (seenFiles.has(`doc:${resolved}`)) return;
     const text = safeReadText(filePath);
     if (text === null) return;
+    seenFiles.add(`doc:${resolved}`);
     items.push({
       agent: 'claude',
       kind,
@@ -431,63 +438,110 @@ export function scanClaudeStatic(homeDir: string, cwd: string): StaticContributi
     });
   }
 
+  function collectServerMap(
+    serversObj: Record<string, unknown>,
+    filePath: string,
+    configKeyPath: string,
+    activeNames: string[]
+  ): void {
+    const resolvedFile = path.resolve(filePath);
+    for (const [name, rawVal] of Object.entries(serversObj)) {
+      const parsed = parseJsonMcpServerEntry(rawVal);
+      if (parsed.disabled) continue;
+
+      const dedupKey = `claude\0${name}\0${resolvedFile}`;
+      if (seenMcp.has(dedupKey)) continue;
+      seenMcp.add(dedupKey);
+      activeNames.push(name);
+      mcpServers.push({
+        agent: 'claude',
+        name,
+        sourcePath: filePath,
+        estimatedSchemaTokens: estimateMcpSchemaTokens(name),
+        configFormat: 'json',
+        configKeyPath,
+        command: parsed.command,
+        args: parsed.args,
+        env: parsed.env,
+        url: parsed.url,
+        disabled: false,
+        rawEntry: parsed.rawEntry,
+        measurementSource: 'heuristic',
+      });
+    }
+  }
+
   function addMcpJson(filePath: string, label: string): void {
+    const resolved = path.resolve(filePath);
+    if (seenFiles.has(`mcp:${resolved}`)) return;
     const text = safeReadText(filePath);
     if (!text) return;
-    try {
-      const json = JSON.parse(text) as Record<string, unknown>;
-      const serversObj = (json.mcpServers ??
-        (json.projects && typeof json.projects === 'object' ? undefined : undefined)) as
-        | Record<string, unknown>
-        | undefined;
-      const names: string[] = [];
-      if (serversObj && typeof serversObj === 'object') {
-        for (const name of Object.keys(serversObj)) {
-          names.push(name);
-          if (!seenMcp.has(name)) {
-            seenMcp.add(name);
-            mcpServers.push({
-              agent: 'claude',
-              name,
-              sourcePath: filePath,
-              estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-            });
-          }
+    seenFiles.add(`mcp:${resolved}`);
+
+    const json = parseJsonObjectLenient(text);
+    if (!json) return;
+
+    const activeNames: string[] = [];
+    const serversObj = json.mcpServers;
+    if (serversObj && typeof serversObj === 'object' && !Array.isArray(serversObj)) {
+      collectServerMap(serversObj as Record<string, unknown>, filePath, 'mcpServers', activeNames);
+    }
+
+    // Also check per-project mcpServers inside ~/.claude.json (including symlink/realpath match on macOS)
+    if (json.projects && typeof json.projects === 'object' && !Array.isArray(json.projects)) {
+      const projMap = json.projects as Record<string, unknown>;
+      const resolvedCwd = path.resolve(cwd);
+      let matchedKey =
+        cwd in projMap ? cwd : resolvedCwd in projMap ? resolvedCwd : undefined;
+      if (!matchedKey) {
+        let realCwd = resolvedCwd;
+        try {
+          realCwd = fs.realpathSync(resolvedCwd);
+        } catch {
+          // ignore
         }
-      }
-      // Also check per-project mcpServers inside ~/.claude.json
-      if (json.projects && typeof json.projects === 'object') {
-        const projMap = json.projects as Record<string, Record<string, unknown>>;
-        const cwdEntry = projMap[cwd];
-        if (cwdEntry && cwdEntry.mcpServers && typeof cwdEntry.mcpServers === 'object') {
-          for (const name of Object.keys(cwdEntry.mcpServers as Record<string, unknown>)) {
-            names.push(name);
-            if (!seenMcp.has(name)) {
-              seenMcp.add(name);
-              mcpServers.push({
-                agent: 'claude',
-                name,
-                sourcePath: filePath,
-                estimatedSchemaTokens: estimateMcpSchemaTokens(name),
-              });
+        if (realCwd in projMap) {
+          matchedKey = realCwd;
+        } else {
+          for (const k of Object.keys(projMap)) {
+            try {
+              if (fs.realpathSync(k) === realCwd) {
+                matchedKey = k;
+                break;
+              }
+            } catch {
+              // ignore non-existent historical project paths
             }
           }
         }
       }
-      if (names.length > 0) {
-        items.push({
-          agent: 'claude',
-          kind: 'mcp',
-          name: label,
-          path: filePath,
-          bytes: Buffer.byteLength(text, 'utf8'),
-          estimatedTokens: names.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
-          serverCount: names.length,
-          mcpServers: names,
-        });
+      if (matchedKey) {
+        const cwdEntry = projMap[matchedKey];
+        if (cwdEntry && typeof cwdEntry === 'object' && !Array.isArray(cwdEntry)) {
+          const projServers = (cwdEntry as Record<string, unknown>).mcpServers;
+          if (projServers && typeof projServers === 'object' && !Array.isArray(projServers)) {
+            collectServerMap(
+              projServers as Record<string, unknown>,
+              filePath,
+              `projects.${matchedKey}.mcpServers`,
+              activeNames
+            );
+          }
+        }
       }
-    } catch {
-      // ignore invalid JSON
+    }
+
+    if (activeNames.length > 0) {
+      items.push({
+        agent: 'claude',
+        kind: 'mcp',
+        name: label,
+        path: filePath,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        estimatedTokens: activeNames.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
+        serverCount: activeNames.length,
+        mcpServers: activeNames,
+      });
     }
   }
 
@@ -497,11 +551,12 @@ export function scanClaudeStatic(homeDir: string, cwd: string): StaticContributi
   addDocFile(path.join(cwd, '.claude', 'CLAUDE.md'), 'rules', '.claude/CLAUDE.md');
   addDocFile(path.join(cwd, 'MEMORY.md'), 'memory', 'MEMORY.md');
 
-  // MCP configs
+  // MCP configs (Claude Code + Claude Desktop)
   addMcpJson(path.join(homeDir, '.claude.json'), '~/.claude.json');
   addMcpJson(path.join(homeDir, '.claude', 'settings.json'), '~/.claude/settings.json');
   addMcpJson(path.join(cwd, '.mcp.json'), '.mcp.json');
   addMcpJson(path.join(cwd, '.claude', 'settings.json'), '.claude/settings.json');
+  addMcpJson(getClaudeDesktopConfigPath(homeDir), 'claude_desktop_config.json');
 
   // Scan settings.local.json for accidental plaintext secrets
   for (const localPath of [

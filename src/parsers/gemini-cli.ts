@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  ConfiguredMcpServer,
   NormalizedSession,
   NormalizedTurn,
   StaticConfigItem,
@@ -15,10 +16,11 @@ import {
   safeStat,
   walkFiles,
 } from '../utils/paths.js';
+import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
 
 export interface GeminiStaticContribution {
   items: StaticConfigItem[];
-  mcpServers: Array<{ agent: 'gemini'; name: string; sourcePath: string; estimatedSchemaTokens: number }>;
+  mcpServers: ConfiguredMcpServer[];
   skills: Array<{ agent: 'gemini'; name: string; sourcePath: string; estimatedTokens: number }>;
 }
 
@@ -276,10 +278,14 @@ export function scanGeminiStatic(homeDir: string, cwd: string): GeminiStaticCont
   const mcpServers: GeminiStaticContribution['mcpServers'] = [];
   const skills: GeminiStaticContribution['skills'] = [];
   const seenMcp = new Set<string>();
+  const seenFiles = new Set<string>();
 
   function addDoc(filePath: string, name: string): void {
+    const resolved = path.resolve(filePath);
+    if (seenFiles.has(`doc:${resolved}`)) return;
     const text = safeReadText(filePath);
     if (text === null) return;
+    seenFiles.add(`doc:${resolved}`);
     items.push({
       agent: 'gemini',
       kind: 'rules',
@@ -292,39 +298,51 @@ export function scanGeminiStatic(homeDir: string, cwd: string): GeminiStaticCont
   }
 
   function addSettings(filePath: string, name: string): void {
+    const resolved = path.resolve(filePath);
+    if (seenFiles.has(`mcp:${resolved}`)) return;
     const text = safeReadText(filePath);
     if (!text) return;
-    try {
-      const json = JSON.parse(text) as Record<string, unknown>;
-      const servers = json.mcpServers as Record<string, unknown> | undefined;
-      if (servers && typeof servers === 'object') {
-        const names = Object.keys(servers);
-        for (const s of names) {
-          if (!seenMcp.has(s)) {
-            seenMcp.add(s);
-            mcpServers.push({
-              agent: 'gemini',
-              name: s,
-              sourcePath: filePath,
-              estimatedSchemaTokens: estimateMcpSchemaTokens(s),
-            });
-          }
-        }
-        if (names.length > 0) {
-          items.push({
-            agent: 'gemini',
-            kind: 'mcp',
-            name,
-            path: filePath,
-            bytes: Buffer.byteLength(text, 'utf8'),
-            estimatedTokens: names.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
-            serverCount: names.length,
-            mcpServers: names,
-          });
-        }
+    seenFiles.add(`mcp:${resolved}`);
+
+    const json = parseJsonObjectLenient(text);
+    const servers = json?.mcpServers;
+    if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
+      const activeNames: string[] = [];
+      for (const [s, rawVal] of Object.entries(servers as Record<string, unknown>)) {
+        const parsed = parseJsonMcpServerEntry(rawVal);
+        if (parsed.disabled) continue;
+        const dedupKey = `gemini\0${s}\0${resolved}`;
+        if (seenMcp.has(dedupKey)) continue;
+        seenMcp.add(dedupKey);
+        activeNames.push(s);
+        mcpServers.push({
+          agent: 'gemini',
+          name: s,
+          sourcePath: filePath,
+          estimatedSchemaTokens: estimateMcpSchemaTokens(s),
+          configFormat: 'json',
+          configKeyPath: 'mcpServers',
+          command: parsed.command,
+          args: parsed.args,
+          env: parsed.env,
+          url: parsed.url,
+          disabled: false,
+          rawEntry: parsed.rawEntry,
+          measurementSource: 'heuristic',
+        });
       }
-    } catch {
-      // ignore invalid JSON
+      if (activeNames.length > 0) {
+        items.push({
+          agent: 'gemini',
+          kind: 'mcp',
+          name,
+          path: filePath,
+          bytes: Buffer.byteLength(text, 'utf8'),
+          estimatedTokens: activeNames.reduce((acc, n) => acc + estimateMcpSchemaTokens(n), 0),
+          serverCount: activeNames.length,
+          mcpServers: activeNames,
+        });
+      }
     }
   }
 

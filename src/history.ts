@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AuditReport, FatGrade } from './types.js';
+import { readLedgerSavingsSince } from './storage/ledger.js';
 
 export interface HistorySnapshot {
   timestamp: string;
@@ -38,73 +39,26 @@ export interface ActiveSavingsBreakdown {
   rawTokensSaved: number;
   compoundedTokensSaved: number;
   estimatedUsdSaved: number;
+  directUsdSaved?: number;
+  compoundedCarryTokens?: number;
+  compoundedCarryUsd?: number;
 }
 
-export function readActiveSavingsSince(homeDir: string, sinceMs: number): ActiveSavingsBreakdown {
-  const empty: ActiveSavingsBreakdown = {
-    totalEvents: 0,
-    lockfilesBlocked: 0,
-    shellTrims: 0,
-    anchorsSaved: 0,
-    anchorsRestored: 0,
-    rawTokensSaved: 0,
-    compoundedTokensSaved: 0,
-    estimatedUsdSaved: 0,
-  };
-  const p = path.join(homeDir, '.tokenfat', 'savings.jsonl');
-  if (!fs.existsSync(p)) return empty;
-
-  let lockfilesBlocked = 0;
-  let shellTrims = 0;
-  let anchorsSaved = 0;
-  let anchorsRestored = 0;
-  let totalEvents = 0;
-  let rawTokensSaved = 0;
-
-  try {
-    const lines = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean);
-    for (const line of lines) {
-      try {
-        const obj = JSON.parse(line) as { ts?: number; kind?: string; savedTokens?: number };
-        if ((obj.ts ?? 0) < sinceMs) continue;
-        const kind = String(obj.kind ?? '');
-        const tok = Number(obj.savedTokens ?? 0);
-        if (kind === 'noise-file-block') lockfilesBlocked++;
-        else if (kind === 'shell-trim') shellTrims++;
-        else if (kind === 'compact-anchor') anchorsSaved++;
-        else if (kind === 'compact-anchor-restore') anchorsRestored++;
-
-        if (tok > 0) {
-          totalEvents++;
-          rawTokensSaved += tok;
-        }
-      } catch {
-        // ignore bad line
-      }
-    }
-  } catch {
-    return empty;
-  }
-
-  // Conservative 8-turn average compounding factor across a coding session
-  const compoundedTokensSaved = rawTokensSaved * 8;
-  const estimatedUsdSaved = (rawTokensSaved / 1_000_000) * 3.75 + (compoundedTokensSaved / 1_000_000) * 0.4;
-
-  return {
-    totalEvents,
-    lockfilesBlocked,
-    shellTrims,
-    anchorsSaved,
-    anchorsRestored,
-    rawTokensSaved,
-    compoundedTokensSaved,
-    estimatedUsdSaved,
-  };
+export function readActiveSavingsSince(
+  homeDir: string,
+  sinceMs: number,
+  opts?: { dominantModel?: string; defaultRemainingTurns?: number }
+): ActiveSavingsBreakdown {
+  return readLedgerSavingsSince(homeDir, sinceMs, opts);
 }
 
-export function readLiveActiveSavings(homeDir: string, windowDays = 30): LiveSavingsSummary | undefined {
+export function readLiveActiveSavings(
+  homeDir: string,
+  windowDays = 30,
+  opts?: { dominantModel?: string; defaultRemainingTurns?: number }
+): LiveSavingsSummary | undefined {
   const cutoff = Date.now() - windowDays * 86_400_000;
-  const b = readActiveSavingsSince(homeDir, cutoff);
+  const b = readActiveSavingsSince(homeDir, cutoff, opts);
   if (b.totalEvents === 0 && b.anchorsSaved === 0 && b.anchorsRestored === 0) return undefined;
   return {
     eventsCount: b.totalEvents,
