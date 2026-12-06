@@ -13,10 +13,14 @@ export default defineConfig((options) => {
       },
       format: ['esm'],
       target: 'node20',
-      dts: true,
+      dts: {
+        entry: {
+          index: 'src/index.ts',
+        },
+      },
       clean: false,
       sourcemap: false,
-      splitting: false,
+      splitting: true,
       external: ['@resvg/resvg-js', 'node:sqlite'],
       banner: {
         js: '',

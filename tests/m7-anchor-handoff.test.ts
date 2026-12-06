@@ -14,6 +14,7 @@ import {
   HANDOFF_MAX_LINES,
   HYGIENE_BLOCK,
   ROUTER_TOOL_DEFINITIONS,
+  analyzeShellCommand,
   buildCompactAnchorScript,
   buildDemoDataset,
   buildWorkspaceFallbackAnchor,
@@ -31,6 +32,7 @@ import {
   parseAnchorMarkdown,
   resolveBundledCompactAnchorPath,
   runForensicAudit,
+  summarizeShellCommand,
 } from '../src/index.js';
 
 const REPO_ROOT = process.cwd();
@@ -833,6 +835,246 @@ describe('M7 — Single-Source Anchor v2 (5 Clients) & Zero-LLM Deterministic /h
       expect(fs.existsSync(handoffPath)).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('5. summarizes multiline inline scripts (node -e, python3 -c, bash -lc, comments, heredocs), redacts inline secrets, and prioritizes build/test/vcs commands over read-only probes', () => {
+    // 5a. Multiline `node --input-type=module -e` skipping boilerplate setup & imports (never `node -e '`)
+    const nodeMultilineNoComment = [
+      'export PATH="/opt/homebrew/bin:$PATH" && cd /Users/alice/app && node --input-type=module -e \'',
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));',
+      'console.log(`version=${pkg.version}`);',
+      '\'',
+    ].join('\n');
+    const nodeRes = analyzeShellCommand(nodeMultilineNoComment);
+    expect(nodeRes.isInlineScript).toBe(true);
+    expect(nodeRes.isReadOnlyProbe).toBe(true);
+    expect(nodeRes.priority).toBe(1);
+    expect(nodeRes.summary).toMatch(/^node -e: /);
+    expect(nodeRes.summary).not.toMatch(/node.*-e\s*['"]$/);
+    expect(nodeRes.summary).toContain('JSON.parse');
+    // Backticks inside JS template literals are sanitized so Markdown inline code never breaks
+    expect(nodeRes.summary).not.toContain('`');
+
+    // 5b. Multiline `node -e` with a meaningful leading comment (ignoring linter directives)
+    const nodeWithComment = [
+      'node -e "',
+      '// eslint-disable-next-line',
+      '// Verify bundled hooks have zero relative chunk imports',
+      'import fs from \'node:fs\';',
+      'const src = fs.readFileSync(\'dist/compact-anchor.mjs\', \'utf8\');',
+      'if (src.includes(\'./chunk-\')) process.exit(1);',
+      '"',
+    ].join('\n');
+    const nodeCommentRes = analyzeShellCommand(nodeWithComment);
+    expect(nodeCommentRes.summary).toBe('node -e: Verify bundled hooks have zero relative chunk imports');
+    // Contains process.exit(1) -> real verification/assertion script, NOT a throwaway read-only probe
+    expect(nodeCommentRes.isReadOnlyProbe).toBe(false);
+    expect(nodeCommentRes.priority).toBe(2);
+
+    // 5c. Multiline `python3 -c` with & without leading comment
+    const pyWithComment = [
+      "python3 -u -c '",
+      '# Parse coverage report and enforce 90% threshold',
+      'import json',
+      'data = json.load(open("coverage.json"))',
+      'assert data["total"] >= 90',
+      "'",
+    ].join('\n');
+    const pyCommentRes = analyzeShellCommand(pyWithComment);
+    expect(pyCommentRes.summary).toBe('python3 -c: Parse coverage report and enforce 90% threshold');
+    expect(pyCommentRes.isReadOnlyProbe).toBe(false);
+    expect(pyCommentRes.priority).toBe(2);
+
+    const pyNoComment = [
+      'python3 -c "',
+      'import json',
+      'from pathlib import Path',
+      'data = json.loads(Path(\'package.json\').read_text())',
+      'print(data[\'version\'])',
+      '"',
+    ].join('\n');
+    const pyNoCommentRes = analyzeShellCommand(pyNoComment);
+    expect(pyNoCommentRes.summary).toMatch(/^python3 -c: data = json\.loads/);
+    expect(pyNoCommentRes.isReadOnlyProbe).toBe(true);
+    expect(pyNoCommentRes.priority).toBe(1);
+
+    // 5d. Multiline `bash -lc` wrapping build & test commands strips inner boilerplate and counts as verification!
+    const bashLcVerify = [
+      "bash -lc '",
+      'export PATH="/opt/homebrew/bin:$PATH"',
+      'set -euo pipefail',
+      'cd /Users/alice/repo',
+      'npm run build',
+      'npm test',
+      "'",
+    ].join('\n');
+    const bashRes = analyzeShellCommand(bashLcVerify);
+    expect(bashRes.summary).toBe('bash -lc: npm run build; npm test');
+    expect(bashRes.isVerify).toBe(true);
+    expect(bashRes.isReadOnlyProbe).toBe(false);
+    expect(bashRes.priority).toBe(4);
+
+    // 5e. Heredoc script `node <<'EOF'`
+    const heredocNode = [
+      "node --input-type=module <<'EOF'",
+      '// Inspect exported API count from dist/index.js',
+      'import * as api from "./dist/index.js";',
+      'console.log(Object.keys(api).length);',
+      'EOF',
+    ].join('\n');
+    const heredocRes = analyzeShellCommand(heredocNode);
+    expect(heredocRes.summary).toBe('node: Inspect exported API count from dist/index.js');
+    expect(heredocRes.isReadOnlyProbe).toBe(true);
+
+    // 5f. Secret redaction inside multiline inline scripts (comments, env vars, API keys, Bearer, JWT)
+    const secretScript = [
+      'ANTHROPIC_API_KEY=sk-ant-supersecret1234567890 node -e \'',
+      '// Probe API with sk-proj-9999888877776666 and DATABASE_URL=postgres://admin:pw@db.internal/app',
+      'const jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";',
+      'const tok = "CUSTOM_API_KEY=supersecretvalue999";',
+      'console.log("Bearer abcdefghijklmnopqrstuvwxyz123456");',
+      '\'',
+    ].join('\n');
+    const redactedSummary = summarizeShellCommand(secretScript, 120);
+    expect(redactedSummary).toContain('***REDACTED***');
+    expect(redactedSummary).not.toContain('sk-ant-supersecret');
+    expect(redactedSummary).not.toContain('sk-proj-99998888');
+    expect(redactedSummary).not.toContain('postgres://admin:pw');
+    expect(redactedSummary).not.toContain('eyJhbGciOiJIUzI1Ni');
+
+    // 5g. Full Anchor v2 priority ranking: build/test/git survive even when followed by many read-only probes,
+    //     read-only probes mentioning "vitest" do NOT fake Verification: PASS, and failing scripts stay on top!
+    const tmpWork = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-m7-cmd-rank-'));
+    try {
+      const makeBashUse = (id: string, command: string) => ({
+        type: 'tool_use',
+        id,
+        name: 'Bash',
+        input: { command },
+      });
+      const makeOkResult = (id: string, text = 'ok') => ({
+        type: 'tool_result',
+        tool_use_id: id,
+        content: text,
+      });
+
+      const claudeNoisyTranscript = [
+        JSON.stringify({
+          type: 'user',
+          cwd: tmpWork,
+          message: {
+            role: 'user',
+            content: 'Polish build pipeline and Anchor v2 inline command summarization. Never leak secrets.',
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            usage: { input_tokens: 1200, cache_read_input_tokens: 95_000, cache_creation_input_tokens: 0 },
+            content: [
+              makeBashUse('c1', 'export PATH="/opt/homebrew/bin:$PATH" && cd /repo && npx tsc --noEmit'),
+              makeBashUse('c2', bashLcVerify),
+              makeBashUse('c3', 'git status -sb'),
+              makeBashUse('c4', 'pytest tests/unit/test_auth.py'),
+              // Followed by 5 pure read-only ad-hoc probes (which previously evicted ALL real commands above!)
+              makeBashUse('p1', nodeMultilineNoComment),
+              makeBashUse('p2', pyNoComment),
+              makeBashUse('p3', "node -e '\n// Check vitest string literal\nconsole.log(\"vitest\");\n'"),
+              makeBashUse('p4', 'ls -la dist/'),
+              makeBashUse('p5', 'cat package.json | head -n 20'),
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              makeOkResult('c1', ''),
+              makeOkResult('c2', '48 passed'),
+              makeOkResult('c3', '## main'),
+              makeOkResult('c4', '12 passed'),
+              makeOkResult('p1', 'version=0.6.1'),
+              makeOkResult('p2', '0.6.1'),
+              makeOkResult('p3', 'vitest'),
+              makeOkResult('p4', 'cli.js'),
+              makeOkResult('p5', '{ "name": "tokenfat" }'),
+            ],
+          },
+        }),
+      ].join('\n');
+
+      const anchor = extractAnchorFromTranscriptContent(claudeNoisyTranscript, {
+        sessionId: 'rank-test',
+        cwd: tmpWork,
+        includeGitStatus: false,
+      });
+
+      // All 3 verification/test commands + git status are preserved despite 5 newer read-only probes
+      expect(anchor.commandSignals.some((s) => s.includes('npx tsc --noEmit'))).toBe(true);
+      expect(anchor.commandSignals.some((s) => s.includes('bash -lc: npm run build; npm test'))).toBe(true);
+      expect(anchor.commandSignals.some((s) => s.includes('pytest tests/unit/test_auth.py'))).toBe(true);
+      expect(anchor.commandSignals.some((s) => s.includes('git status -sb'))).toBe(true);
+      // No truncated meaningless `node -e '`
+      expect(anchor.commandSignals.every((s) => !/node.*-e\s*['"]`/.test(s))).toBe(true);
+      // Verification status reflects real test runners (pytest & bash -lc: npm run build; npm test), NOT probe p3
+      expect(anchor.verificationStatus.status).toBe('pass');
+      expect(anchor.verificationStatus.lastChecks.some((c) => c.includes('pytest'))).toBe(true);
+      expect(anchor.verificationStatus.lastChecks.some((c) => c.includes('Check vitest string literal'))).toBe(false);
+      // Hard Anchor v2 budgets respected
+      expect(anchor.lines).toBeLessThanOrEqual(ANCHOR_MAX_LINES);
+      expect(anchor.estimatedTokens).toBeLessThanOrEqual(DEFAULT_ANCHOR_MAX_TOKENS);
+
+      // 5h. A failing inline script MUST remain at slot 0 with summarized intent + redacted secret!
+      const failingInlineTranscript = [
+        JSON.stringify({
+          type: 'user',
+          cwd: tmpWork,
+          message: { role: 'user', content: 'Debug webhook signature script' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            usage: { input_tokens: 900, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 0 },
+            content: [
+              makeBashUse('ok1', 'npm test'),
+              makeBashUse('fail1', secretScript),
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              makeOkResult('ok1', 'all passed'),
+              {
+                type: 'tool_result',
+                tool_use_id: 'fail1',
+                is_error: true,
+                content: 'TypeError: fetch failed with key sk-ant-secret1234567890abcd',
+              },
+            ],
+          },
+        }),
+      ].join('\n');
+
+      const failAnchor = extractAnchorFromTranscriptContent(failingInlineTranscript, {
+        sessionId: 'fail-inline',
+        cwd: tmpWork,
+        includeGitStatus: false,
+      });
+      expect(failAnchor.commandSignals[0]).toMatch(/^\[FAIL\] `node -e: Probe API with \*\*\*REDACTED\*\*\*/);
+      expect(failAnchor.markdown).not.toContain('sk-ant-');
+      expect(failAnchor.markdown).not.toContain('sk-proj-');
+      expect(failAnchor.markdown).not.toContain('postgres://admin:pw');
+      expect(failAnchor.lines).toBeLessThanOrEqual(ANCHOR_MAX_LINES);
+      expect(failAnchor.estimatedTokens).toBeLessThanOrEqual(DEFAULT_ANCHOR_MAX_TOKENS);
+    } finally {
+      fs.rmSync(tmpWork, { recursive: true, force: true });
     }
   });
 });

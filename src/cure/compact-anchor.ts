@@ -139,7 +139,10 @@ const DECISION_CUE_REGEX =
   /(?:决定|采用|定为|统一用|统一使用|改用|选定|确认使用|方案[:：]|架构[:：]|\bdecided\b|\bchose\b|\bchoose\b|\busing\s+\S+\s+instead of\b|\block(?:ed)? in\b|\barchitecture\s*:|\bapproach\s*:)/i;
 
 const VERIFY_CMD_REGEX =
-  /\b(?:vitest|jest|mocha|pytest|py\.test|unittest|tsc\b|eslint|biome|mypy|ruff|flake8|cargo\s+(?:test|nextest|check|clippy|build)|go\s+(?:test|vet|build)|(?:npm|pnpm|yarn|bun)\s+(?:test|t|build|lint|typecheck|check|run\s+(?:test|build|lint|typecheck|check))|node\s+(?:.*\s)?--test|make\s+test|gradle|mvn\s+(?:test|verify|package))\b/i;
+  /\b(?:vitest|jest|mocha|pytest|py\.test|unittest|rspec|playwright\s+test|dotnet\s+(?:test|build)|tsc\b|eslint|biome|mypy|ruff|flake8|cargo\s+(?:test|nextest|check|clippy|build)|go\s+(?:test|vet|build)|(?:npm|pnpm|yarn|bun)\s+(?:test|t|build|lint|typecheck|check|run\s+(?:test|build|lint|typecheck|check|verify)(?:[:\-][a-z0-9_-]+)?)|node\s+(?:.*\s)?--test|make\s+test|gradle|mvn\s+(?:test|verify|package))\b/i;
+
+const HIGH_VALUE_CMD_REGEX =
+  /\b(?:git\s+(?:status|diff|commit|push|pull|fetch|merge|rebase|checkout|switch|branch|stash|reset|revert|cherry-pick|tag|add|log|apply|bisect)|(?:npm|pnpm|yarn|bun)\s+(?:pack|install|ci|add|remove|update|publish|run\s+\S+)|(?:pip|pip3|uv|poetry)\s+(?:install|sync|lock|build|run)|(?:docker|docker-compose|podman|kubectl|terraform|helm)\s+(?:build|up|down|apply|plan|push|deploy|compose)|(?:make|cmake|ninja|bazel|just)\b|(?:npx|pnpx|bunx)\s+(?:tsup|esbuild|vite|webpack|rollup|next|astro|wrangler|prisma|prettier))\b/i;
 
 const EDIT_TOOL_NAMES = new Set([
   'edit',
@@ -293,9 +296,14 @@ export function redactInlineSecrets(raw: string): string {
     .replace(/\b(ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,})\b/g, '***REDACTED***')
     .replace(/\b(AKIA[0-9A-Z]{16})\b/g, '***REDACTED***')
     .replace(/\b(xox[baprs]-[a-zA-Z0-9-]{12,})\b/g, '***REDACTED***')
+    .replace(/\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g, '***REDACTED***')
     .replace(/\bBearer\s+[a-zA-Z0-9._\-]{16,}\b/gi, 'Bearer ***REDACTED***')
     .replace(
       /\b((?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|DATABASE_URL|STRIPE_SECRET|SUPABASE_SERVICE_ROLE_KEY)\s*[:=]\s*['"]?)[^\s'",}]+/gi,
+      '$1***REDACTED***'
+    )
+    .replace(
+      /\b([A-Z][A-Z0-9_]{1,40}(?:_API_KEY|_SECRET_KEY|_ACCESS_TOKEN|_AUTH_TOKEN|_PRIVATE_KEY|_CLIENT_SECRET)\s*[:=]\s*['"]?)[^\s'",}]{6,}/g,
       '$1***REDACTED***'
     );
 }
@@ -412,23 +420,891 @@ function unwrapPossiblyJsonString(raw: unknown): string {
   return trimmed;
 }
 
-function summarizeShellCommand(raw: string, maxLen = 75): string {
+export interface AnalyzedShellCommand {
+  summary: string;
+  isInlineScript: boolean;
+  isReadOnlyProbe: boolean;
+  isVerify: boolean;
+  priority: 1 | 2 | 3 | 4;
+}
+
+interface InlineScriptSpec {
+  interp: string;
+  label: string;
+  kind: 'code' | 'shell';
+  body: string;
+  isPrintFlag: boolean;
+}
+
+const BOILERPLATE_SHELL_STMT_REGEX =
+  /^(?:export\s+(?:PATH|LANG|LC_ALL|LC_CTYPE|NODE_OPTIONS|TERM|COLORTERM|NO_COLOR|FORCE_COLOR)=|cd\s+|pushd\s+|set\s+[-+][a-zA-Z]+|source\s+|\.\s+\S|ulimit\s+|umask\s+)/;
+
+const PURE_ENV_ASSIGN_LINE_REGEX = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&<>]+)$/;
+
+const INLINE_MUTATION_OR_ASSERT_REGEX =
+  /(?:\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|mkdir(?:Sync)?|rm(?:Sync)?|rmdir(?:Sync)?|unlink(?:Sync)?|rename(?:Sync)?|copyFile(?:Sync)?|chmod(?:Sync)?|chown(?:Sync)?|createWriteStream|write_text|write_bytes|makedirs|rmtree|child_process|execSync|execFileSync|spawnSync|execFile|subprocess|popen)\b|\.(?:write|writelines)\s*\(|\bopen\s*\([^)\n]*['"][wax+]|\bos\.(?:remove|unlink|rename|replace|mkdir|makedirs|chmod|system)\b|\bshutil\.|\b(?:requests|httpx|axios)\.(?:post|put|patch|delete)\b|\bmethod\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]|\bassert(?:\.|[\s(])|\bexpect\s*\(|\b(?:process|sys)\.exit\s*\(\s*(?!0\s*\))|\bthrow\s+new\b|\braise\s+\w)/;
+
+const INLINE_READONLY_INSPECT_REGEX =
+  /(?:\bconsole\.(?:log|dir|table|info|warn)\b|\bprocess\.stdout\.write\b|\bprint\s*\(|\bpprint\b|\bputs\s|\bvar_dump\b|\bJSON\.(?:stringify|parse)\b|\bObject\.(?:keys|values|entries)\b|\b(?:readFileSync|readdirSync|existsSync|statSync|lstatSync)\b|\bprocess\.(?:version|versions|env|cwd|platform|arch)\b|\bsys\.(?:version|executable|path|platform)\b|\bos\.getcwd\b|\bPath\s*\()/;
+
+const READONLY_SHELL_BINS = new Set([
+  'ls',
+  'll',
+  'la',
+  'pwd',
+  'echo',
+  'printf',
+  'which',
+  'type',
+  'whoami',
+  'id',
+  'uname',
+  'env',
+  'printenv',
+  'date',
+  'wc',
+  'head',
+  'tail',
+  'cat',
+  'nl',
+  'stat',
+  'file',
+  'du',
+  'df',
+  'find',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'ag',
+  'fd',
+  'tree',
+  'readlink',
+  'realpath',
+  'basename',
+  'dirname',
+  'true',
+  'false',
+  'test',
+  '[',
+  'awk',
+  'cut',
+  'sort',
+  'uniq',
+  'tr',
+  'jq',
+  'yq',
+]);
+
+function hasBalancedQuotes(s: string): boolean {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+  }
+  return !inSingle && !inDouble;
+}
+
+function isBoilerplateShellStatement(stmt: string): boolean {
+  const trimmed = stmt.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('#')) return true;
+  if (trimmed.includes('<<') || !hasBalancedQuotes(trimmed)) return false;
+  return BOILERPLATE_SHELL_STMT_REGEX.test(trimmed);
+}
+
+function stripOneChainedBoilerplatePrefix(text: string): string | null {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+    if (ch === '\n' || ch === '\r') return null;
+
+    let sepLen = 0;
+    if (ch === '&' && text[i + 1] === '&') sepLen = 2;
+    else if (ch === ';') sepLen = 1;
+    if (sepLen > 0) {
+      const head = text.slice(0, i).trim();
+      const tail = text.slice(i + sepLen).trimStart();
+      if (tail && isBoilerplateShellStatement(head)) {
+        return tail;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+function stripLeadingShellBoilerplate(raw: string): string {
+  let current = raw.trim();
+  if (!current) return '';
+
+  for (let pass = 0; pass < 3; pass++) {
+    // Pass A: skip complete leading boilerplate/comment lines when a real command follows
+    const rawLines = current.split(/\r?\n/);
+    let startIdx = 0;
+    while (startIdx < rawLines.length - 1) {
+      const line = rawLines[startIdx].trim();
+      if (!line || line.startsWith('#')) {
+        startIdx++;
+        continue;
+      }
+      if (
+        !line.includes('&&') &&
+        !line.includes('||') &&
+        !line.includes(';') &&
+        !line.includes('|') &&
+        isBoilerplateShellStatement(line)
+      ) {
+        startIdx++;
+        continue;
+      }
+      break;
+    }
+    if (startIdx > 0) {
+      const rest = rawLines.slice(startIdx).join('\n').trim();
+      if (rest) current = rest;
+    }
+
+    // Pass B: strip quote-aware leading `export PATH=... && cd ... &&` prefixes
+    let strippedAny = false;
+    for (let i = 0; i < 8; i++) {
+      const next = stripOneChainedBoilerplatePrefix(current);
+      if (!next) break;
+      current = next;
+      strippedAny = true;
+    }
+    if (!strippedAny && startIdx === 0) break;
+  }
+
+  return current;
+}
+
+function skipLeadingEnvAssignments(cmd: string): string {
+  let idx = 0;
+  const n = cmd.length;
+  for (let count = 0; count < 8; count++) {
+    while (idx < n && (cmd[idx] === ' ' || cmd[idx] === '\t')) idx++;
+    if (cmd.slice(idx, idx + 4) === 'env ' || cmd.slice(idx, idx + 4) === 'env\t') {
+      idx += 4;
+      continue;
+    }
+    const nameMatch = /^[A-Za-z_][A-Za-z0-9_]*=/.exec(cmd.slice(idx));
+    if (!nameMatch) break;
+    let j = idx + nameMatch[0].length;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    while (j < n) {
+      const ch = cmd[j];
+      if (escaped) {
+        escaped = false;
+        j++;
+        continue;
+      }
+      if (ch === '\\' && !inSingle) {
+        escaped = true;
+        j++;
+        continue;
+      }
+      if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '"' && !inSingle) inDouble = !inDouble;
+      else if (!inSingle && !inDouble && (ch === ' ' || ch === '\t')) break;
+      j++;
+    }
+    if (j >= n) break;
+    idx = j + 1;
+  }
+  return cmd.slice(idx).trimStart();
+}
+
+function readNextShellToken(str: string, start: number): { token: string; nextIndex: number } | null {
+  let i = start;
+  const n = str.length;
+  while (i < n && (str[i] === ' ' || str[i] === '\t')) i++;
+  if (i >= n || str[i] === '\n' || str[i] === '\r') return null;
+
+  const startTok = i;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  while (i < n) {
+    const ch = str[i];
+    if (escaped) {
+      escaped = false;
+      i++;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (!inSingle && !inDouble && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')) break;
+    i++;
+  }
+  return { token: str.slice(startTok, i), nextIndex: i };
+}
+
+function extractShellQuotedArg(str: string, start: number): string {
+  let i = start;
+  const n = str.length;
+  while (i < n && (str[i] === ' ' || str[i] === '\t')) i++;
+  if (i >= n) return '';
+
+  // ANSI-C $'...'
+  if (str[i] === '$' && str[i + 1] === "'") {
+    i += 2;
+    let out = '';
+    while (i < n) {
+      const ch = str[i];
+      if (ch === '\\' && i + 1 < n) {
+        const nxt = str[i + 1];
+        if (nxt === 'n') out += '\n';
+        else if (nxt === 't') out += '\t';
+        else if (nxt === 'r') out += '\r';
+        else out += nxt;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") break;
+      out += ch;
+      i++;
+    }
+    return out;
+  }
+
+  // Single-quoted '...' (supporting shell '\'' escape)
+  if (str[i] === "'") {
+    i++;
+    let out = '';
+    while (i < n) {
+      if (str[i] === "'") {
+        if (str.slice(i, i + 4) === "'\\''") {
+          out += "'";
+          i += 4;
+          continue;
+        }
+        break;
+      }
+      out += str[i];
+      i++;
+    }
+    return out;
+  }
+
+  // Double-quoted "..."
+  if (str[i] === '"') {
+    i++;
+    let out = '';
+    while (i < n) {
+      const ch = str[i];
+      if (ch === '\\' && i + 1 < n) {
+        const nxt = str[i + 1];
+        if (nxt === '"' || nxt === '\\' || nxt === '$' || nxt === '`') {
+          out += nxt;
+          i += 2;
+          continue;
+        }
+        if (nxt === '\n') {
+          i += 2;
+          continue;
+        }
+      }
+      if (ch === '"') break;
+      out += ch;
+      i++;
+    }
+    return out;
+  }
+
+  // Unquoted inline argument: read up to unquoted newline or shell separator
+  let out = '';
+  let escaped = false;
+  while (i < n) {
+    const ch = str[i];
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      i++;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      i++;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|') break;
+    if (ch === '&' && str[i + 1] === '&') break;
+    out += ch;
+    i++;
+  }
+  return out.trim();
+}
+
+function normalizeInterpName(rawBin: string): string {
+  const unquoted = rawBin.replace(/^['"]|['"]$/g, '');
+  const base = path.basename(unquoted).toLowerCase();
+  if (/^python3(?:\.\d+)?$/.test(base)) return 'python3';
+  if (/^python2?(?:\.\d+)?$/.test(base)) return 'python';
+  return base;
+}
+
+function extractInlineScriptSpec(cmd: string): InlineScriptSpec | null {
+  const trimmed = skipLeadingEnvAssignments(cmd);
+  if (!trimmed) return null;
+
+  const firstTok = readNextShellToken(trimmed, 0);
+  if (!firstTok) return null;
+  const interp = normalizeInterpName(firstTok.token);
+  const supportedInterps = new Set([
+    'node',
+    'tsx',
+    'bun',
+    'deno',
+    'python',
+    'python3',
+    'bash',
+    'sh',
+    'zsh',
+    'ruby',
+    'perl',
+    'php',
+  ]);
+  if (!supportedInterps.has(interp)) return null;
+
+  const isShell = interp === 'bash' || interp === 'sh' || interp === 'zsh';
+
+  // 1. Heredoc form: `node --input-type=module <<'EOF'\n...\nEOF`
+  const nlIdx = trimmed.indexOf('\n');
+  if (nlIdx !== -1) {
+    const firstLine = trimmed.slice(0, nlIdx);
+    const hdMatch = /<<(-?)\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*$/.exec(firstLine);
+    if (hdMatch) {
+      const stripTabs = hdMatch[1] === '-';
+      const delim = hdMatch[2];
+      const restLines = trimmed.slice(nlIdx + 1).split(/\r?\n/);
+      const bodyLines: string[] = [];
+      for (const l of restLines) {
+        const cmp = stripTabs ? l.replace(/^\t+/, '') : l;
+        if (cmp.trim() === delim) break;
+        bodyLines.push(cmp);
+      }
+      return {
+        interp,
+        label: interp,
+        kind: isShell ? 'shell' : 'code',
+        body: bodyLines.join('\n'),
+        isPrintFlag: false,
+      };
+    }
+  }
+
+  // 2. Flag-based inline script (`-e`, `--eval`, `-p`, `-c`, `-lc`, `-r`, `deno eval`)
+  let pos = firstTok.nextIndex;
+  let sawLogin = false;
+  for (let step = 0; step < 12; step++) {
+    const tok = readNextShellToken(trimmed, pos);
+    if (!tok) break;
+    const t = tok.token;
+    pos = tok.nextIndex;
+
+    if (interp === 'deno' && t === 'eval') {
+      // Optional deno flags right after `eval` (e.g. `deno eval --ext=ts '...'`)
+      while (true) {
+        const peek = readNextShellToken(trimmed, pos);
+        if (!peek || !peek.token.startsWith('-')) break;
+        pos = peek.nextIndex;
+      }
+      const body = extractShellQuotedArg(trimmed, pos);
+      return body ? { interp, label: 'deno eval', kind: 'code', body, isPrintFlag: false } : null;
+    }
+
+    if (interp === 'node' || interp === 'tsx' || interp === 'bun') {
+      if (t === '-e' || t === '--eval' || t === '-p' || t === '--print' || t === '-pe' || t === '-ep') {
+        const isPrintFlag = t === '-p' || t === '--print' || t === '-pe' || t === '-ep';
+        const body = extractShellQuotedArg(trimmed, pos);
+        return body
+          ? { interp, label: `${interp} ${isPrintFlag ? '-p' : '-e'}`, kind: 'code', body, isPrintFlag }
+          : null;
+      }
+      if (t.startsWith('--eval=') || t.startsWith('--print=')) {
+        const isPrintFlag = t.startsWith('--print=');
+        const eqIdx = trimmed.indexOf('=', pos - t.length);
+        const body = extractShellQuotedArg(trimmed, eqIdx + 1);
+        return body
+          ? { interp, label: `${interp} ${isPrintFlag ? '-p' : '-e'}`, kind: 'code', body, isPrintFlag }
+          : null;
+      }
+      // Flags that take a separate value argument
+      if (t === '--input-type' || t === '-r' || t === '--require' || t === '--import' || t === '--loader' || t === '-C' || t === '--conditions') {
+        const valTok = readNextShellToken(trimmed, pos);
+        if (valTok) pos = valTok.nextIndex;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      return null;
+    }
+
+    if (interp === 'python' || interp === 'python3') {
+      if (t === '-c' || /^-[a-zA-Z]*c$/.test(t)) {
+        const body = extractShellQuotedArg(trimmed, pos);
+        return body ? { interp, label: `${interp} -c`, kind: 'code', body, isPrintFlag: false } : null;
+      }
+      if (t === '-W' || t === '-X') {
+        const valTok = readNextShellToken(trimmed, pos);
+        if (valTok) pos = valTok.nextIndex;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      return null;
+    }
+
+    if (isShell) {
+      if (t === '-l' || t === '--login') {
+        sawLogin = true;
+        continue;
+      }
+      if (t === '-c' || /^-[a-zA-Z]*c$/.test(t)) {
+        const flagDisplay = t !== '-c' ? t : sawLogin ? '-lc' : '-c';
+        const body = extractShellQuotedArg(trimmed, pos);
+        return body ? { interp, label: `${interp} ${flagDisplay}`, kind: 'shell', body, isPrintFlag: false } : null;
+      }
+      if (t === '-o' || t === '+o') {
+        const valTok = readNextShellToken(trimmed, pos);
+        if (valTok) pos = valTok.nextIndex;
+        continue;
+      }
+      if (t.startsWith('-') || t.startsWith('+')) continue;
+      return null;
+    }
+
+    if (interp === 'ruby' || interp === 'perl') {
+      if (t === '-e' || /^-[a-zA-Z]*e$/.test(t)) {
+        const body = extractShellQuotedArg(trimmed, pos);
+        return body ? { interp, label: `${interp} -e`, kind: 'code', body, isPrintFlag: false } : null;
+      }
+      if (t === '-I' || t === '-r' || t === '-M') {
+        const valTok = readNextShellToken(trimmed, pos);
+        if (valTok) pos = valTok.nextIndex;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      return null;
+    }
+
+    if (interp === 'php') {
+      if (t === '-r') {
+        const body = extractShellQuotedArg(trimmed, pos);
+        return body ? { interp, label: 'php -r', kind: 'code', body, isPrintFlag: false } : null;
+      }
+      if (t.startsWith('-')) continue;
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function isMeaningfulCommentText(text: string): boolean {
+  const cleaned = text
+    .replace(/^[-=*#~!\s]+/, '')
+    .replace(/[-=*#~\s]+$/, '')
+    .trim();
+  if (!cleaned) return false;
+  if (
+    /^(?:eslint-disable|eslint-enable|@ts-|ts-ignore|ts-expect-error|ts-nocheck|noqa|type:\s*ignore|pylint:|fmt:|coding[:=]|pragma:|istanbul\s+ignore|prettier-ignore|biome-ignore)/i.test(
+      cleaned
+    )
+  ) {
+    return false;
+  }
+  const cjkCount = (cleaned.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  const alnumCount = (cleaned.match(/[a-zA-Z0-9]/g) ?? []).length;
+  return cjkCount >= 3 || alnumCount >= 6;
+}
+
+function isPureImportBoilerplateLine(line: string, interp: string): boolean {
+  const t = line.trim();
+  if (!t || t === "'use strict';" || t === '"use strict";' || t === "'use strict'" || t === '"use strict"') {
+    return true;
+  }
+  if (interp === 'node' || interp === 'tsx' || interp === 'bun' || interp === 'deno') {
+    if (/^import\s+(?:type\s+)?(?:[\w*{}\s,]+\s+from\s+)?['"][^'"]+['"];?$/.test(t)) return true;
+    if (/^(?:const|let|var)\s+[\w{},\s:]+\s*=\s*(?:require|await\s+import)\s*\([^)]+\)\s*;?$/.test(t)) {
+      return true;
+    }
+    return false;
+  }
+  if (interp === 'python' || interp === 'python3') {
+    return /^(?:import\s+[\w.,\s*]+|from\s+[\w.]+\s+import\s+[\w.,\s*()]+)$/.test(t);
+  }
+  if (interp === 'ruby' || interp === 'perl' || interp === 'php') {
+    return /^(?:require(?:_relative)?\s+['"][^'"]+['"]|use\s+[\w:\\]+(?:\s+as\s+\w+)?;?)$/.test(t);
+  }
+  return false;
+}
+
+function extractLeadingMeaningfulComment(body: string, interp: string): string | null {
+  const isHashLang = interp === 'python' || interp === 'python3' || interp === 'ruby' || interp === 'perl';
+  const lines = body.split(/\r?\n/);
+  let inBlockComment = false;
+  let inMultilineImport = false;
+
+  for (let i = 0; i < Math.min(lines.length, 16); i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    if (inBlockComment) {
+      const endIdx = trimmed.indexOf('*/');
+      const segment = (endIdx === -1 ? trimmed : trimmed.slice(0, endIdx)).replace(/^\*+\s*/, '').trim();
+      if (isMeaningfulCommentText(segment)) return segment;
+      if (endIdx !== -1) inBlockComment = false;
+      continue;
+    }
+
+    if (inMultilineImport) {
+      if (/\bfrom\s+['"][^'"]+['"]/.test(trimmed)) inMultilineImport = false;
+      continue;
+    }
+
+    if (isHashLang) {
+      if (trimmed.startsWith('#!')) continue;
+      if (trimmed.startsWith('#')) {
+        const text = trimmed.replace(/^#+\s*/, '').trim();
+        if (isMeaningfulCommentText(text)) return text;
+        continue;
+      }
+      if (
+        (interp === 'python' || interp === 'python3') &&
+        (trimmed.startsWith('"""') || trimmed.startsWith("'''"))
+      ) {
+        const quote = trimmed.slice(0, 3);
+        const inner = trimmed.slice(3).replace(new RegExp(`${quote}$`), '').trim();
+        if (isMeaningfulCommentText(inner)) return inner;
+        continue;
+      }
+    } else {
+      if (trimmed.startsWith('//')) {
+        const text = trimmed.replace(/^\/\/+\s*/, '').trim();
+        if (isMeaningfulCommentText(text)) return text;
+        continue;
+      }
+      if (trimmed.startsWith('/*')) {
+        const endIdx = trimmed.indexOf('*/', 2);
+        const segment = (endIdx === -1 ? trimmed.slice(2) : trimmed.slice(2, endIdx)).replace(/^\*+\s*/, '').trim();
+        if (isMeaningfulCommentText(segment)) return segment;
+        if (endIdx === -1) inBlockComment = true;
+        continue;
+      }
+    }
+
+    if (isPureImportBoilerplateLine(trimmed, interp)) continue;
+    if (!isHashLang && /^import\s+\{[^}]*$/.test(trimmed)) {
+      inMultilineImport = true;
+      continue;
+    }
+
+    // Reached first substantive code line — stop looking for a leading header comment
+    break;
+  }
+
+  return null;
+}
+
+function foldCodeLines(lines: string[]): string {
+  let out = '';
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    if (!out) {
+      out = line;
+      continue;
+    }
+    if (/[;{([,:]$/.test(out) || /=>$/.test(out) || /^[})\]]/.test(line)) {
+      out += ' ' + line;
+    } else {
+      out += '; ' + line;
+    }
+    if (out.length > 160) break;
+  }
+  return out;
+}
+
+function summarizeInlineCodeBody(body: string, interp: string): string {
+  const commentIntent = extractLeadingMeaningfulComment(body, interp);
+  if (commentIntent) return commentIntent;
+
+  const isHashLang = interp === 'python' || interp === 'python3' || interp === 'ruby' || interp === 'perl';
+  const rawLines = body.split(/\r?\n/);
+  const substantive: string[] = [];
+  const fallbackNonEmpty: string[] = [];
+  let inBlockComment = false;
+  let inMultilineImport = false;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (inBlockComment) {
+      if (trimmed.includes('*/')) inBlockComment = false;
+      continue;
+    }
+    if (inMultilineImport) {
+      if (/\bfrom\s+['"][^'"]+['"]/.test(trimmed)) inMultilineImport = false;
+      continue;
+    }
+
+    if (isHashLang) {
+      if (trimmed.startsWith('#')) continue;
+    } else {
+      if (trimmed.startsWith('//')) continue;
+      if (trimmed.startsWith('/*')) {
+        if (!trimmed.includes('*/')) inBlockComment = true;
+        continue;
+      }
+    }
+
+    fallbackNonEmpty.push(trimmed);
+    if (isPureImportBoilerplateLine(trimmed, interp)) continue;
+    if (!isHashLang && /^import\s+\{[^}]*$/.test(trimmed)) {
+      inMultilineImport = true;
+      continue;
+    }
+    substantive.push(trimmed);
+  }
+
+  const chosen = substantive.length > 0 ? substantive : fallbackNonEmpty;
+  return foldCodeLines(chosen);
+}
+
+function isReadOnlyInlineCodeBody(body: string, isPrintFlag: boolean): boolean {
+  if (INLINE_MUTATION_OR_ASSERT_REGEX.test(body)) return false;
+  if (isPrintFlag) return true;
+  return INLINE_READONLY_INSPECT_REGEX.test(body);
+}
+
+function splitUnquotedShellSegments(shellText: string): string[] {
+  const segs: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < shellText.length; i++) {
+    const ch = shellText[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingle) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    let sepLen = 0;
+    if ((ch === '&' && shellText[i + 1] === '&') || (ch === '|' && shellText[i + 1] === '|')) sepLen = 2;
+    else if (ch === ';' || ch === '\n' || ch === '\r') sepLen = 1;
+
+    if (sepLen > 0) {
+      const part = shellText.slice(start, i).trim();
+      if (part) segs.push(part);
+      i += sepLen - 1;
+      start = i + 1;
+    }
+  }
+  const tail = shellText.slice(start).trim();
+  if (tail) segs.push(tail);
+  return segs;
+}
+
+function isReadOnlyShellCommand(shellText: string): boolean {
+  const trimmed = shellText.trim();
+  if (!trimmed) return true;
+  // Any file-output redirection (excluding `2>&1` and `>/dev/null`) implies write side effect
+  if (/(?:^|[^2&])>{1,2}\s*(?!\/dev\/null\b)(?!&\d)/.test(trimmed)) return false;
+  if (/\b(?:tee|xargs)\b/.test(trimmed)) return false;
+
+  const segments = splitUnquotedShellSegments(trimmed);
+  if (segments.length === 0) return true;
+
+  let sawRealSegment = false;
+  for (const seg of segments) {
+    if (seg.startsWith('#') || isBoilerplateShellStatement(seg) || PURE_ENV_ASSIGN_LINE_REGEX.test(seg)) {
+      continue;
+    }
+    sawRealSegment = true;
+    // Check each pipe stage in the segment
+    const cleaned = skipLeadingEnvAssignments(seg);
+    const firstTok = readNextShellToken(cleaned, 0);
+    if (!firstTok) return false;
+    const bin = path.basename(firstTok.token.replace(/^['"]|['"]$/g, '')).toLowerCase();
+    if (bin === 'sed') {
+      if (/\s-i\b/.test(cleaned)) return false;
+      continue;
+    }
+    if (bin === 'command') {
+      if (/\s-v\b/.test(cleaned)) continue;
+      return false;
+    }
+    if (!READONLY_SHELL_BINS.has(bin)) return false;
+  }
+
+  return sawRealSegment;
+}
+
+function joinBackslashContinuations(text: string): string {
+  return text.replace(/\\\r?\n[ \t]*/g, ' ');
+}
+
+function sanitizeForInlineCode(raw: string, maxLen: number): string {
+  return cleanSingleLine(raw.replace(/`/g, "'"), maxLen);
+}
+
+function analyzeShellCommandInternal(
+  raw: string,
+  maxLen: number,
+  depth: number
+): AnalyzedShellCommand {
   const unwrapped = unwrapPossiblyJsonString(raw);
-  if (!unwrapped) return '';
-  const lines = unwrapped
+  if (!unwrapped) {
+    return { summary: '', isInlineScript: false, isReadOnlyProbe: true, isVerify: false, priority: 1 };
+  }
+
+  // Redact secrets BEFORE any slicing or script extraction so partial secrets can never survive truncation
+  const redacted = redactInlineSecrets(unwrapped);
+  const stripped = stripLeadingShellBoilerplate(redacted);
+  const effective = stripped || redacted;
+
+  // 1. Check inline script commands (`node -e`, `python3 -c`, `bash -lc`, heredocs, etc.)
+  const inline = extractInlineScriptSpec(effective);
+  if (inline) {
+    if (inline.kind === 'shell') {
+      const innerStripped = stripLeadingShellBoilerplate(inline.body);
+      const innerJoined = joinBackslashContinuations(innerStripped || inline.body);
+
+      // Handle nested inline script inside `bash -lc 'node -e ...'`
+      if (depth < 2 && extractInlineScriptSpec(innerStripped)) {
+        const nested = analyzeShellCommandInternal(innerStripped, Math.max(24, maxLen - inline.label.length - 2), depth + 1);
+        return {
+          summary: sanitizeForInlineCode(`${inline.label}: ${nested.summary}`, maxLen),
+          isInlineScript: true,
+          isReadOnlyProbe: nested.isReadOnlyProbe,
+          isVerify: nested.isVerify,
+          priority: nested.priority,
+        };
+      }
+
+      const innerLines = innerJoined
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('#'));
+      const nonAssignLines = innerLines.filter((l) => !PURE_ENV_ASSIGN_LINE_REGEX.test(l));
+      const chosenInner = nonAssignLines.length > 0 ? nonAssignLines : innerLines;
+      let innerBodyText = chosenInner.join('; ');
+      if (!innerBodyText) {
+        const topComment = extractLeadingMeaningfulComment(inline.body, 'python3');
+        innerBodyText = topComment ?? inline.body;
+      }
+
+      const isVerify = VERIFY_CMD_REGEX.test(innerBodyText);
+      const isHighValue = isVerify || HIGH_VALUE_CMD_REGEX.test(innerBodyText);
+      const isReadOnlyProbe = !isHighValue && isReadOnlyShellCommand(innerBodyText);
+      const priority: 1 | 2 | 3 | 4 = isVerify ? 4 : isHighValue ? 3 : isReadOnlyProbe ? 1 : 2;
+      return {
+        summary: sanitizeForInlineCode(`${inline.label}: ${innerBodyText}`, maxLen),
+        isInlineScript: true,
+        isReadOnlyProbe,
+        isVerify,
+        priority,
+      };
+    }
+
+    // Code interpreter (`node -e`, `python3 -c`, `ruby -e`, `perl -e`, `php -r`, `deno eval`, `bun -e`)
+    const bodySummary = summarizeInlineCodeBody(inline.body, inline.interp);
+    const isReadOnlyProbe = isReadOnlyInlineCodeBody(inline.body, inline.isPrintFlag);
+    const priority: 1 | 2 | 3 | 4 = isReadOnlyProbe ? 1 : 2;
+    return {
+      summary: sanitizeForInlineCode(
+        bodySummary ? `${inline.label}: ${bodySummary}` : inline.label,
+        maxLen
+      ),
+      isInlineScript: true,
+      isReadOnlyProbe,
+      isVerify: false,
+      priority,
+    };
+  }
+
+  // 2. Normal shell command (single-line or multi-line)
+  const joined = joinBackslashContinuations(effective);
+  const lines = joined
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !l.startsWith('#'));
-  if (lines.length > 1) {
-    // Skip boilerplate shell setup lines (export PATH=..., cd ..., set -e) when a real command follows
-    const firstSubstantive = lines.find(
-      (l) => !/^(?:export\s+PATH=|cd\s+|set\s+-[a-zA-Z]+|source\s+|eval\s+)/.test(l)
-    );
-    if (firstSubstantive) {
-      return cleanSingleLine(firstSubstantive, maxLen);
-    }
-  }
-  return cleanSingleLine(unwrapped, maxLen);
+  const nonAssign = lines.filter((l) => !PURE_ENV_ASSIGN_LINE_REGEX.test(l));
+  const chosenLines = nonAssign.length > 0 ? nonAssign : lines;
+  const fullSubstantive = chosenLines.length > 0 ? chosenLines.join('; ') : joined;
+
+  const isVerify = VERIFY_CMD_REGEX.test(fullSubstantive);
+  const isHighValue = isVerify || HIGH_VALUE_CMD_REGEX.test(fullSubstantive);
+  const isReadOnlyProbe = !isHighValue && isReadOnlyShellCommand(fullSubstantive);
+  const priority: 1 | 2 | 3 | 4 = isVerify ? 4 : isHighValue ? 3 : isReadOnlyProbe ? 1 : 2;
+
+  return {
+    summary: sanitizeForInlineCode(fullSubstantive, maxLen),
+    isInlineScript: false,
+    isReadOnlyProbe,
+    isVerify,
+    priority,
+  };
+}
+
+export function analyzeShellCommand(raw: string, maxLen = 75): AnalyzedShellCommand {
+  return analyzeShellCommandInternal(raw, maxLen, 0);
+}
+
+export function summarizeShellCommand(raw: string, maxLen = 75): string {
+  return analyzeShellCommandInternal(raw, maxLen, 0).summary;
 }
 
 function extractFilePathFromArgs(args: Record<string, unknown>): string {
@@ -462,6 +1338,8 @@ interface RawCmdEntry {
   cmd: string;
   isError: boolean;
   snippet: string;
+  priority: 1 | 2 | 3 | 4;
+  isVerify: boolean;
 }
 
 interface RenderSectionsInput {
@@ -856,11 +1734,14 @@ export function extractAnchorFromTranscriptContent(
               gen?.status === 'ERROR' ||
               /Command exited with code [1-9]/i.test(head) ||
               (!explicitExitZero && ERR_SIGNAL_REGEX.test(resultText.slice(0, 4000)));
+            const analyzed = analyzeShellCommand(cmd, 75);
             rawCommands.push({
               id: `agy-${idx}-${k}`,
-              cmd: summarizeShellCommand(cmd, 75),
+              cmd: analyzed.summary,
               isError: isErr,
               snippet: isErr ? pickFirstErrorSnippet(resultText) : '',
+              priority: analyzed.priority,
+              isVerify: analyzed.isVerify,
             });
           }
         } else if (gen?.status === 'ERROR' && resultText) {
@@ -869,6 +1750,8 @@ export function extractAnchorFromTranscriptContent(
             cmd: cleanSingleLine(name || 'tool', 40),
             isError: true,
             snippet: pickFirstErrorSnippet(resultText),
+            priority: 2,
+            isVerify: false,
           });
         }
       }
@@ -931,12 +1814,15 @@ export function extractAnchorFromTranscriptContent(
         if (CMD_TOOL_NAMES.has(name)) {
           const cmd = extractCommandFromArgs(args);
           if (cmd && !codexCmdIndexById.has(payload.call_id)) {
+            const analyzed = analyzeShellCommand(cmd, 75);
             codexCmdIndexById.set(payload.call_id, rawCommands.length);
             rawCommands.push({
               id: payload.call_id,
-              cmd: summarizeShellCommand(cmd, 75),
+              cmd: analyzed.summary,
               isError: false,
               snippet: '',
+              priority: analyzed.priority,
+              isVerify: analyzed.isVerify,
             });
           }
         }
@@ -1004,6 +1890,8 @@ export function extractAnchorFromTranscriptContent(
                 cmd: 'tool_result',
                 isError: true,
                 snippet: pickFirstErrorSnippet(outText),
+                priority: 2,
+                isVerify: false,
               });
             }
           }
@@ -1043,12 +1931,15 @@ export function extractAnchorFromTranscriptContent(
             if (cmd) {
               const tuId = typeof b.id === 'string' ? b.id : `cc-${idx}`;
               if (!claudeCmdIndexById.has(tuId)) {
+                const analyzed = analyzeShellCommand(cmd, 75);
                 claudeCmdIndexById.set(tuId, rawCommands.length);
                 rawCommands.push({
                   id: tuId,
-                  cmd: cleanSingleLine(cmd, 75),
+                  cmd: analyzed.summary,
                   isError: false,
                   snippet: '',
+                  priority: analyzed.priority,
+                  isVerify: analyzed.isVerify,
                 });
               }
             }
@@ -1126,11 +2017,14 @@ export function extractAnchorFromTranscriptContent(
           if (cmd) {
             const isErr =
               tc.status === 'error' || Boolean(tc.error) || ERR_SIGNAL_REGEX.test(resText.slice(0, 4000));
+            const analyzed = analyzeShellCommand(cmd, 75);
             rawCommands.push({
               id: `gc-${idx}-${k}`,
-              cmd: cleanSingleLine(cmd, 75),
+              cmd: analyzed.summary,
               isError: isErr,
               snippet: isErr ? pickFirstErrorSnippet(resText) : '',
+              priority: analyzed.priority,
+              isVerify: analyzed.isVerify,
             });
           }
         }
@@ -1159,16 +2053,17 @@ export function extractAnchorFromTranscriptContent(
     if (modifiedFiles.length >= 12) break;
   }
 
-  // Prioritize recent failing command/error signals, fill remaining slots (up to 5) with latest commands
+  // Prioritize recent failing command/error signals, then verification/build/test commands (P4),
+  // then VCS/package ops (P3), then normal commands (P2), downranking pure read-only ad-hoc probes (P1).
   const failingCmds: string[] = [];
-  const passingCmds: string[] = [];
+  const passingByPriority: Record<1 | 2 | 3 | 4, string[]> = { 4: [], 3: [], 2: [], 1: [] };
   const seenCmdKeys = new Set<string>();
   const failingRaw: RawCmdEntry[] = [];
   const verifyEntries: RawCmdEntry[] = [];
 
   for (let i = rawCommands.length - 1; i >= 0; i--) {
     const entry = rawCommands[i];
-    if (VERIFY_CMD_REGEX.test(entry.cmd) && verifyEntries.length < 3) {
+    if (entry.isVerify && verifyEntries.length < 3) {
       verifyEntries.push(entry);
     }
     const lineStr = entry.isError
@@ -1182,11 +2077,17 @@ export function extractAnchorFromTranscriptContent(
         failingCmds.push(lineStr);
         failingRaw.push(entry);
       }
-    } else if (passingCmds.length < 5) {
-      passingCmds.push(lineStr);
+    } else if (passingByPriority[entry.priority].length < 5) {
+      passingByPriority[entry.priority].push(lineStr);
     }
   }
-  const commandSignals = [...failingCmds, ...passingCmds].slice(0, 5);
+  const commandSignals = [
+    ...failingCmds,
+    ...passingByPriority[4],
+    ...passingByPriority[3],
+    ...passingByPriority[2],
+    ...passingByPriority[1],
+  ].slice(0, 5);
 
   // Derive deterministic Verification Status from recent test/build/typecheck/lint commands
   const verificationStatus: AnchorVerificationStatus = {

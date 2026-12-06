@@ -1,18 +1,22 @@
 {
   "name": "tokenfat",
   "version": "0.6.1",
-  "description": "Invisible context compression, lossless auto-compaction anchors, whole-folder/large-file smart digest, startup tax diet, and verified before-vs-after token savings for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
+  "description": "Zero-friction context compression for AI coding agents: 20+ shell compressors, symbol-level code digest/read, lazy MCP proxy, lossless compaction anchors, zero-LLM handoff & verified net token savings for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
+    "antigravity",
     "gemini-cli",
     "codex",
     "opencode",
     "cursor",
     "ai-agents",
     "token-usage",
+    "context-compression",
     "context-optimization",
     "llm-cost",
     "mcp",
+    "mcp-proxy",
+    "handoff",
     "cli",
     "developer-tools"
   ],

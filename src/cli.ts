@@ -189,10 +189,14 @@ ${c.bold('无感压缩套件 (--cure)')}
   --cure --apply          仅为已检测客户端安装（100% 可用 --uncure 无痕还原）
   --with-mcp              配合 --cure --apply 显式注册极简单工具 MCP（~106 tok）
   --shell-diet            配合 --cure --apply 开启终端命令语义压缩（默认不改写 Bash）
+  --no-shell-rewrite      显式保持 Bash 命令不被改写（默认）
+  --guard                 仅安装永不拦截的阶梯预警 Hook（180K / 240K / +60K）
+  --unguard               移除 tokenfat Claude Code Guard Hook
   --prune-zombies         安全归档 0 调用僵尸 Skill + MCP（加 --apply，可 --restore-zombies 还原）
   --prune-mcp             仅安全归档 0 调用僵尸 MCP（加 --apply）
   --restore-zombies       无损还原全部已归档僵尸 Skill 与 MCP
   --uncure                无痕卸载全部 tokenfat Hook、/handoff、规则与工作区补丁
+  --fix [--apply]         仅预览或应用 lockfile/构建产物工作区忽略规则
 
 ${c.bold('Lazy MCP Proxy 一键瘦身')}
   --diet-mcp              预览：把高税 stdio MCP 托管到单个 tokenfat-proxy（不写任何文件）
@@ -200,6 +204,7 @@ ${c.bold('Lazy MCP Proxy 一键瘦身')}
   --min-tokens <n>        托管阈值（默认 ${DEFAULT_MCP_DIET_MIN_TOKENS} tok/turn）
   --servers <a,b>         仅托管指定服务器（忽略阈值）
   --undiet-mcp            移除 tokenfat-proxy 并无损还原全部原始 MCP 条目
+
   -v, --version           显示版本号
   -h, --help              显示此帮助信息
 
@@ -805,6 +810,14 @@ function handleMcpProxySubcommand(subArgs: string[], homeDir: string, defaultLan
       help = true;
     } else if (arg === '--zh') {
       lang = 'zh';
+    } else if (arg === '--lang') {
+      if (!next || next.startsWith('-')) {
+        console.error(c.brightRed('tokenfat mcp-proxy: Missing value for --lang (expected: en or zh)'));
+        process.exitCode = 1;
+        return;
+      }
+      lang = next.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      i++;
     } else if (arg === '--config' || arg === '--index') {
       if (!next || next.startsWith('-')) {
         console.error(c.brightRed(`tokenfat mcp-proxy: Missing file path for ${arg}`));
@@ -1420,6 +1433,52 @@ Examples:
   }
 }
 
+function printGainHelp(lang: Lang = 'en'): void {
+  console.log(
+    lang === 'zh'
+      ? `
+用法：tokenfat gain [--days <n|all>] [--compare] [--since <YYYY-MM-DD>] [--agent <list>] [--project <name>] [--demo] [--zh|--lang <l>] [--json]
+
+查看实时净省 Token 账本：按真实模型单价计算毛节省，扣除 tokenfat 自身消耗（Hook/MCP/锚点），并可附加安装前后实测对比。
+
+选项：
+  --days <n|all>        统计回溯窗口天数，1–365 或 "all"（默认：30）
+  --compare, --proof    同时附带安装前后 Before/After 实测对比（自动复用冻结基线）
+  --since <YYYY-MM-DD>  配合 --compare 指定自定义切分日期
+  --agent <list>        按客户端过滤：all | claude,antigravity,gemini,codex,opencode,cursor
+  --project <name>      按项目路径子串过滤
+  --demo                使用演示账本数据预览
+  --zh / --lang <l>     输出语言（en | zh）
+  --json                输出机器可读 JSON
+
+示例：
+  tokenfat gain --days 30 --zh
+  tokenfat gain --compare --since 2026-12-01
+  tokenfat gain --days all --json
+`
+      : `
+Usage: tokenfat gain [--days <n|all>] [--compare] [--since <YYYY-MM-DD>] [--agent <list>] [--project <name>] [--demo] [--zh|--lang <l>] [--json]
+
+Show the verified Net Token Savings ledger (real model pricing minus tokenfat self-overhead), optionally paired with a Before-vs-After comparison.
+
+Options:
+  --days <n|all>        Lookback window in days, 1–365 or "all" (default: 30)
+  --compare, --proof    Include Before-vs-After comparison (auto-uses frozen baseline)
+  --since <YYYY-MM-DD>  Custom cutoff date for --compare
+  --agent <list>        Filter agents: all | claude,antigravity,gemini,codex,opencode,cursor
+  --project <name>      Filter sessions matching project path substring
+  --demo                Preview with realistic demo dataset
+  --zh / --lang <l>     Output language (en | zh)
+  --json                Output machine-readable JSON
+
+Examples:
+  tokenfat gain --days 30
+  tokenfat gain --compare --since 2026-12-01
+  tokenfat gain --days all --json
+`
+  );
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const homeDir = getHomeDir();
@@ -1450,6 +1509,10 @@ async function main(): Promise<void> {
     return;
   }
   if (args.help) {
+    if (args.subcommand === 'gain') {
+      printGainHelp(args.lang);
+      return;
+    }
     printHelp(args.lang);
     return;
   }
