@@ -215,7 +215,7 @@ describe('tokenfat v0.6.0 — Zero-Friction Compression, Lossless Anchors, Smart
     }
   });
 
-  it('full --cure --apply preserves installedAt in manifest, installs PreCompact/SessionStart, keeps Bash untouched by default, and --uncure cleans 100%', () => {
+  it('full --cure --apply preserves installedAt in manifest, installs PreCompact/SessionStart, enables allowlist-gated shell diet by default, and --uncure cleans 100%', () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-v06-e2e-'));
     try {
       fs.mkdirSync(path.join(tmpHome, '.claude'), { recursive: true });
@@ -236,11 +236,11 @@ describe('tokenfat v0.6.0 — Zero-Friction Compression, Lossless Anchors, Smart
       });
       expect(res.applied).toBe(true);
       expect(res.compactAnchorInstalled?.claudeSettingsUpdated).toBe(true);
-      expect(res.toolDietInstalled?.shellDietEnabled).toBe(false);
+      expect(res.toolDietInstalled?.shellDietEnabled).toBe(true); // v0.7: on by default, allowlist-gated
 
       const manifest = readInstallManifest(tmpHome);
       expect(manifest.installedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-      expect(manifest.shellDietEnabled).toBe(false);
+      expect(manifest.shellDietEnabled).toBe(true);
 
       const settings = JSON.parse(fs.readFileSync(path.join(tmpHome, '.claude', 'settings.json'), 'utf8'));
       expect(settings.hooks.PreCompact).toHaveLength(1);

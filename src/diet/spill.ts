@@ -2,6 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getHomeDir } from '../utils/paths.js';
+import { redactInlineSecrets } from '../utils/redact.js';
+
+/** Spill logs hold raw command output: keep them private to the current user. */
+const SPILL_DIR_MODE = 0o700;
+const SPILL_FILE_MODE = 0o600;
+
+function ensurePrivateSpillDir(spillDir: string): void {
+  fs.mkdirSync(spillDir, { recursive: true, mode: SPILL_DIR_MODE });
+  try {
+    fs.chmodSync(spillDir, SPILL_DIR_MODE);
+  } catch {
+    // non-POSIX filesystems
+  }
+}
 
 export const DEFAULT_SPILL_MAX_BYTES = 20 * 1024 * 1024; // 20 MB hard circular cap
 export const DEFAULT_SPILL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours TTL
@@ -219,6 +233,11 @@ export function cleanupSpills(homeDir = getHomeDir(), opts?: SpillCleanupOptions
   const ttlMs = Math.max(0, opts?.ttlMs ?? DEFAULT_SPILL_TTL_MS);
   const nowMs = opts?.nowMs ?? Date.now();
   const preserveFile = opts?.preserveId ? `${opts.preserveId}.log` : undefined;
+  try {
+    fs.chmodSync(spillDir, SPILL_DIR_MODE);
+  } catch {
+    // ignore
+  }
 
   let entries: string[];
   try {
@@ -250,6 +269,14 @@ export function cleanupSpills(homeDir = getHomeDir(), opts?: SpillCleanupOptions
       }
     }
 
+    // Migrate logs written by older versions (0644) to owner-only
+    if ((st.mode & 0o077) !== 0) {
+      try {
+        fs.chmodSync(fullPath, SPILL_FILE_MODE);
+      } catch {
+        // ignore
+      }
+    }
     files.push({ name, fullPath, size: st.size, mtimeMs: st.mtimeMs });
   }
 
@@ -293,7 +320,7 @@ export function writeSpill(
   opts?: SpillCleanupOptions
 ): SpillRecord {
   const spillDir = getSpillDir(homeDir);
-  fs.mkdirSync(spillDir, { recursive: true });
+  ensurePrivateSpillDir(spillDir);
 
   const id =
     input.id && SAFE_SPILL_ID_RE.test(input.id) ? input.id.toLowerCase() : generateShortId(spillDir);
@@ -303,20 +330,21 @@ export function writeSpill(
   const serialized = formatSpillFile(
     {
       id,
-      cmd: input.cmd,
+      cmd: redactInlineSecrets(input.cmd),
       compressor: input.compressor,
       exitCode: input.exitCode,
       rawTokens: input.rawTokens,
       keptTokens: input.keptTokens,
       createdAt,
     },
-    input.content
+    // Secrets never land on disk (API keys, tokens, private keys, *_PASSWORD=...)
+    redactInlineSecrets(input.content)
   );
 
   // Atomic write via tmp + rename
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmpPath, serialized, 'utf8');
+    fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: SPILL_FILE_MODE });
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     try {
@@ -335,7 +363,7 @@ export function writeSpill(
 
   return {
     id,
-    cmd: sanitizeHeaderValue(input.cmd),
+    cmd: sanitizeHeaderValue(redactInlineSecrets(input.cmd)),
     compressor: sanitizeHeaderValue(input.compressor),
     exitCode: input.exitCode,
     rawTokens: Math.max(0, Math.round(input.rawTokens || 0)),

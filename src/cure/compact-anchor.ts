@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { redactInlineSecrets } from '../utils/redact.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -300,24 +301,7 @@ export function readGitWorkingStatusFast(startDir?: string, maxEntries = 10): st
   }
 }
 
-export function redactInlineSecrets(raw: string): string {
-  return raw
-    .replace(/\b(sk-(?:ant-|proj-)?[a-zA-Z0-9_-]{12,})\b/g, '***REDACTED***')
-    .replace(/\b(AIza[0-9A-Za-z\-_]{20,})\b/g, '***REDACTED***')
-    .replace(/\b(ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,})\b/g, '***REDACTED***')
-    .replace(/\b(AKIA[0-9A-Z]{16})\b/g, '***REDACTED***')
-    .replace(/\b(xox[baprs]-[a-zA-Z0-9-]{12,})\b/g, '***REDACTED***')
-    .replace(/\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g, '***REDACTED***')
-    .replace(/\bBearer\s+[a-zA-Z0-9._\-]{16,}\b/gi, 'Bearer ***REDACTED***')
-    .replace(
-      /\b((?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|DATABASE_URL|STRIPE_SECRET|SUPABASE_SERVICE_ROLE_KEY)\s*[:=]\s*['"]?)[^\s'",}]+/gi,
-      '$1***REDACTED***'
-    )
-    .replace(
-      /\b([A-Z][A-Z0-9_]{1,40}(?:_API_KEY|_SECRET_KEY|_ACCESS_TOKEN|_AUTH_TOKEN|_PRIVATE_KEY|_CLIENT_SECRET)\s*[:=]\s*['"]?)[^\s'",}]{6,}/g,
-      '$1***REDACTED***'
-    );
-}
+export { redactInlineSecrets } from '../utils/redact.js';
 
 function cleanSingleLine(raw: string, maxLen: number): string {
   const noAnsi = String(raw || '').replace(/\x1b\[[0-9;]*m/g, '');

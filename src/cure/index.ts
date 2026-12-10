@@ -96,7 +96,7 @@ export interface CureOptions {
   apply: boolean;
   /** @deprecated Kept for CLI backwards compatibility; v0.6.0 never blocks user prompts. */
   strict?: boolean;
-  /** Opt-in live shell output trimming with Error Line Indexing (default: false to preserve permissions.allow). */
+  /** Explicit on-switch for shell compression (default on since v0.7; Claude Code rewrites only allow-listed commands). */
   shellDiet?: boolean;
   /** Backwards-compatible alias ensuring shell rewriting stays off. */
   noShellRewrite?: boolean;
@@ -236,8 +236,9 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
   });
 
   const detected = detectInstalledClients(opts.homeDir);
-  // Gentle by default: preserve Bash permissions.allow unless user explicitly opts in via --shell-diet
-  const enableShellRewrite = Boolean(opts.shellDiet && !opts.noShellRewrite);
+  // On by default since v0.7: Claude Code only rewrites commands your own allow rules already permit,
+  // so permissions.allow keeps working. `--no-shell-rewrite` turns it off entirely.
+  const enableShellRewrite = !opts.noShellRewrite;
   const warnings: string[] = [];
 
   const guardConfig: GuardConfig = {
@@ -387,7 +388,7 @@ export function renderCureReport(
   const line = c.dim('─'.repeat(74));
   const zombieSkills = report.zombieAssets.filter((z) => z.kind === 'skill');
   const zombieMcps = report.zombieAssets.filter((z) => z.kind === 'mcp');
-  const shellDietEnabled = Boolean(opts.shellDiet && !opts.noShellRewrite);
+  const shellDietEnabled = !opts.noShellRewrite;
   const enableMcp = opts.enableMcp === true;
 
   out.push('');
@@ -462,11 +463,11 @@ export function renderCureReport(
       t(
         lang,
         shellDietEnabled
-          ? 'Real large files & folders pass Read untouched (use `npx tokenfat --digest <path>` for 10x smaller line-indexed maps). Blocks accidental full reads of lockfiles/minified bundles. Opt-in `--shell-diet` active with Error Line Indexing.'
-          : 'Real large files & folders ALWAYS pass Read untouched (use `npx tokenfat --digest <path>` for 10x smaller line-indexed maps). Only blocks lockfiles/minified bundles. Bash commands stay untouched so permissions.allow never breaks (add `--shell-diet` to opt in).',
+          ? 'Real large files & folders pass Read untouched (use `npx tokenfat --digest <path>` for 10x smaller line-indexed maps). Blocks accidental full reads of lockfiles/minified bundles. Shell compression on (Claude Code: only commands your allow rules permit; `--no-shell-rewrite` to disable).'
+          : 'Real large files & folders ALWAYS pass Read untouched (use `npx tokenfat --digest <path>` for 10x smaller line-indexed maps). Only blocks lockfiles/minified bundles. Shell compression is off (`--no-shell-rewrite`); Bash commands stay untouched.',
         shellDietEnabled
-          ? '所有正经大文件与整目录读取均不截断（可配合 `npx tokenfat --digest <path>` 先拿带精确行号的全量地图，省 80%+ token）；仅拦截锁文件与压缩产物。已开启可选 `--shell-diet`（带报错行号索引）。'
-          : '所有正经大文件与整目录读取 100% 放行不截断（配合 `npx tokenfat --digest <path>` 先拿带行号的全量目录地图）；仅拦锁文件/压缩产物；默认不改写 Bash 命令，不破坏权限白名单（需要可加 `--shell-diet`）。'
+          ? '所有正经大文件与整目录读取均不截断（可配合 `npx tokenfat --digest <path>` 先拿带精确行号的全量地图，省 80%+ token）；仅拦截锁文件与压缩产物。已默认开启命令压缩（Claude Code 只改写你 allow 规则已放行的命令；`--no-shell-rewrite` 可关闭）。'
+          : '所有正经大文件与整目录读取 100% 放行不截断（配合 `npx tokenfat --digest <path>` 先拿带行号的全量目录地图）；仅拦锁文件/压缩产物；已用 `--no-shell-rewrite` 关闭命令压缩，Bash 命令保持原样。'
       )
     )}`
   );
@@ -589,7 +590,7 @@ export function renderCureReport(
     if (summary.toolDietInstalled) {
       out.push(
         `    • PreToolUse Diet: ${c.cyan(summary.toolDietInstalled.claudeToolHookPath)} (${
-          summary.toolDietInstalled.shellDietEnabled ? 'lockfile + opt-in --shell-diet' : 'lockfile-only, real files & Bash untouched'
+          summary.toolDietInstalled.shellDietEnabled ? 'lockfile + allowlist-gated shell diet' : 'lockfile-only, real files & Bash untouched'
         })`
       );
     }
@@ -632,7 +633,7 @@ export function renderCureReport(
     out.push(`  ${c.cyan('npx tokenfat --cure --apply')}${opts.lang === 'zh' ? c.dim(' --zh') : ''}`);
     out.push(
       c.dim(
-        `  ${t(lang, 'Optional: add `--with-mcp` for the compact single-tool MCP router, `--shell-diet` for live shell log trimming, `--prune-zombies` for 0-call skills+MCPs, or `--prune-mcp` for zombie MCPs only.', '可选：加 `--with-mcp` 启用极简单工具 MCP 路由，加 `--shell-diet` 开启命令日志压缩，加 `--prune-zombies` 归档僵尸 Skill+MCP，或 `--prune-mcp` 仅清理僵尸 MCP。')}`
+        `  ${t(lang, 'Optional: add `--with-mcp` for the compact single-tool MCP router, `--no-shell-rewrite` to turn shell compression off, `--prune-zombies` for 0-call skills+MCPs, or `--prune-mcp` for zombie MCPs only.', '可选：加 `--with-mcp` 启用极简单工具 MCP 路由，加 `--no-shell-rewrite` 关闭命令压缩，加 `--prune-zombies` 归档僵尸 Skill+MCP，或 `--prune-mcp` 仅清理僵尸 MCP。')}`
       )
     );
   }
@@ -852,7 +853,7 @@ export function renderInstallStatus(status: InstallStatusSnapshot, lang: Lang): 
   );
   if (status.installedAt) {
     const shellStatus = status.shellDietEnabled
-      ? c.cyan(t(lang, 'opt-in (--shell-diet)', '已开启 (--shell-diet)'))
+      ? c.cyan(t(lang, 'on (allowlist-gated)', '已开启（仅改写白名单命令）'))
       : c.dim(t(lang, 'off (Bash untouched)', '关闭（不改写 Bash）'));
     const mcpStatus = status.enableMcp
       ? c.cyan(t(lang, 'opt-in (--with-mcp)', '单工具路由 (--with-mcp)'))

@@ -173,7 +173,7 @@ describe('v0.5.0 Regression & Safety Suite', () => {
       // 1. `cd /tmp/app && npm test` keeps `cd /tmp/app &&` OUTSIDE trim-exec so persistent cwd works!
       const cdOut = JSON.parse(
         execFileSync(process.execPath, [claudeToolHookPath], {
-          input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'cd /tmp/app && npm test' } }),
+          input: JSON.stringify({ tool_name: 'Bash', permission_mode: 'bypassPermissions', tool_input: { command: 'cd /tmp/app && npm test' } }),
           encoding: 'utf8',
         })
       );

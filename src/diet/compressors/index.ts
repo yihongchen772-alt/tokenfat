@@ -1,3 +1,4 @@
+import { compressPyLint, compressSwiftBuild, compressSwiftTest } from './swift-pylint.js';
 import {
   ALL_COMPRESSOR_IDS,
   DEFAULT_MIN_SAVED_PCT,
@@ -120,6 +121,7 @@ export function detectCompressor(command: string, outputSample = ''): Compressor
   if (/^go\s+test\b/i.test(core)) return 'go-test';
   if (/^mocha\b/i.test(core)) return 'mocha';
   if (/^node\b.*\s--test(?:\s|$)/i.test(core)) return 'node-test';
+  if (/^swift\s+test\b/i.test(core) || /^xcodebuild\b.*\btest\b/i.test(core)) return 'swift-test';
 
   // 2. Build & lint tools
   if (/^tsc\b/i.test(core)) return 'tsc';
@@ -132,6 +134,8 @@ export function detectCompressor(command: string, outputSample = ''): Compressor
   if (/^(?:go\s+(?:build|vet)|golangci-lint)\b/i.test(core)) return 'go-build';
   if (/^(?:\.?\/?mvnw?)\b/i.test(core)) return 'maven';
   if (/^(?:\.?\/?gradlew?)\b/i.test(core)) return 'gradle';
+  if (/^(?:swift\s+build|xcodebuild)\b/i.test(core)) return 'swift-build';
+  if (/^(?:ruff\s+check|ruff\b(?!\s+format)|mypy)\b/i.test(core) || /^python3?\s+-m\s+(?:mypy|ruff)\b/i.test(core)) return 'py-lint';
 
   // 3. Git & file listing
   if (/^git\s+status\b/i.test(core)) return 'git-status';
@@ -291,6 +295,12 @@ export function runCompressorById(id: CompressorId, raw: string, command = ''): 
       return compressDocker(raw, command);
     case 'kubectl':
       return compressKubectl(raw, command);
+    case 'swift-test':
+      return compressSwiftTest(raw);
+    case 'swift-build':
+      return compressSwiftBuild(raw);
+    case 'py-lint':
+      return compressPyLint(raw);
     case 'generic':
     default:
       return compressGeneric(raw);

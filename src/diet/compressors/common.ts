@@ -27,6 +27,9 @@ export type CompressorId =
   | 'pip-uv'
   | 'docker'
   | 'kubectl'
+  | 'swift-test'
+  | 'swift-build'
+  | 'py-lint'
   | 'generic';
 
 export const ALL_COMPRESSOR_IDS: readonly CompressorId[] = [
@@ -56,6 +59,9 @@ export const ALL_COMPRESSOR_IDS: readonly CompressorId[] = [
   'pip-uv',
   'docker',
   'kubectl',
+  'swift-test',
+  'swift-build',
+  'py-lint',
   'generic',
 ] as const;
 

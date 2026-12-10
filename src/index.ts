@@ -401,3 +401,19 @@ export {
   type McpDietExecutionResult,
   type McpDietRestoreResult,
 } from './cure/mcp-diet.js';
+export {
+  bashRulePattern,
+  bashPatternMatches,
+  isBashCommandAllowedByRules,
+  readClaudeBashRules,
+  type BashPermissionRules,
+} from './cure/permission-match.js';
+export {
+  commandSignature,
+  discoverMissedSavings,
+  type DiscoverReport,
+  type DiscoverRow,
+  type DiscoverStatus,
+} from './auditors/discover.js';
+export { compressPyLint, compressSwiftBuild, compressSwiftTest } from './diet/compressors/swift-pylint.js';
+export { redactInlineSecrets as redactSecrets } from './utils/redact.js';

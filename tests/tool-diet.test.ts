@@ -111,15 +111,38 @@ describe('Live PreToolUse Auto-Diet (Shell Trimmer + Huge-File Shield + Savings 
       const hugeFile = path.join(tmpHome, 'big-dataset.json');
       fs.writeFileSync(hugeFile, 'x'.repeat(300_000));
 
-      // 1. Claude PreToolUse Bash rewrite with opt-in --shell-diet (MUST omit permissionDecision!)
+      // 1. Claude PreToolUse Bash rewrite is allowlist-gated: only commands the user's own
+      //    allow rules permit are rewritten (and answered `allow`); others stay readable & untouched.
+      const ccSettingsPath = path.join(tmpHome, '.claude', 'settings.json');
+      const ccSettings = JSON.parse(fs.readFileSync(ccSettingsPath, 'utf8'));
+      ccSettings.permissions = { allow: ['Bash(npm test)'], deny: [], ask: ['Bash(npm test -- --update*)'] };
+      fs.writeFileSync(ccSettingsPath, JSON.stringify(ccSettings));
       const ccBash = JSON.parse(
         execFileSync(process.execPath, [claudeToolHookPath], {
           input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm test' } }),
           encoding: 'utf8',
         })
       );
-      expect(ccBash.hookSpecificOutput.permissionDecision).toBeUndefined();
+      expect(ccBash.hookSpecificOutput.permissionDecision).toBe('allow');
       expect(ccBash.hookSpecificOutput.updatedInput.command).toContain('trim-exec.mjs');
+      const ccNotAllowed = execFileSync(process.execPath, [claudeToolHookPath], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'pytest' } }),
+        encoding: 'utf8',
+      });
+      expect(ccNotAllowed.trim()).toBe('');
+      const ccAskRule = execFileSync(process.execPath, [claudeToolHookPath], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm test -- --updateSnapshot' } }),
+        encoding: 'utf8',
+      });
+      expect(ccAskRule.trim()).toBe('');
+      const ccBypass = JSON.parse(
+        execFileSync(process.execPath, [claudeToolHookPath], {
+          input: JSON.stringify({ tool_name: 'Bash', permission_mode: 'bypassPermissions', tool_input: { command: 'pytest' } }),
+          encoding: 'utf8',
+        })
+      );
+      expect(ccBypass.hookSpecificOutput.permissionDecision).toBeUndefined();
+      expect(ccBypass.hookSpecificOutput.updatedInput.command).toContain('trim-exec.mjs');
 
       // 2. Claude PreToolUse Read lockfile (no line range) -> exit 2 block
       let lockBlocked = 0;

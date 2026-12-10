@@ -6,6 +6,7 @@ import { VERSION } from './version.js';
 import { getHomeDir } from './utils/paths.js';
 import { scanAllAgents } from './parsers/index.js';
 import { runForensicAudit } from './auditors/index.js';
+import { discoverMissedSavings, type DiscoverStatus } from './auditors/discover.js';
 import {
   computeBeforeAfterComparison,
   computeBeforeAfterProof,
@@ -79,8 +80,8 @@ const ALL_AGENTS: AgentId[] = ['claude', 'antigravity', 'gemini', 'codex', 'open
 /**
  * First-class positional subcommands (extensible for future mcp-proxy commands).
  */
-type CliSubcommand = 'gain' | 'run' | 'recall' | 'read' | 'mcp-proxy' | 'handoff';
-const KNOWN_SUBCOMMANDS = new Set<string>(['gain', 'run', 'recall', 'read', 'mcp-proxy', 'handoff']);
+type CliSubcommand = 'gain' | 'run' | 'recall' | 'read' | 'mcp-proxy' | 'handoff' | 'discover';
+const KNOWN_SUBCOMMANDS = new Set<string>(['gain', 'run', 'recall', 'read', 'mcp-proxy', 'handoff', 'discover']);
 
 interface ParsedCliArgs {
   subcommand?: CliSubcommand;
@@ -158,6 +159,8 @@ ${c.bold('一等子命令')}
   mcp-proxy [--config <f>] [--index <f>] [--idle-ms <n>]
                           启动 Lazy MCP 聚合代理（仅 2 个元工具 \`mcp_search\`/\`mcp_call\` ≤160 tok；上游按需懒启动，空闲 120s 自动回收）
   handoff [--out <f>] [--stdout] [--next <文本>] [--redact] [--json]
+  discover [--days 30] [--limit 20] [--json]
+                          扫描真实会话，按 token 排出未被压缩的命令输出（找漏省、定下一个压缩器）
                           零 LLM 成本毫秒级生成 <=35 行 \`.tokenfat-handoff.md\`（汇总 git 分支/diffstat/近期提交 + Anchor v2；别名：--handoff）
 
 ${c.bold('诊断与压缩选项')}
@@ -188,8 +191,8 @@ ${c.bold('无感压缩套件 (--cure)')}
   --cure                  安全预览套件（默认 0 常驻 MCP，自动清理旧版 tokenfat MCP）
   --cure --apply          仅为已检测客户端安装（100% 可用 --uncure 无痕还原）
   --with-mcp              配合 --cure --apply 显式注册极简单工具 MCP（~106 tok）
-  --shell-diet            配合 --cure --apply 开启终端命令语义压缩（默认不改写 Bash）
-  --no-shell-rewrite      显式保持 Bash 命令不被改写（默认）
+  --shell-diet            终端命令语义压缩（v0.7 起默认开启；Claude Code 仅改写你 allow 规则已放行的命令）
+  --no-shell-rewrite      完全关闭命令压缩，Bash 命令一律不改写
   --guard                 仅安装永不拦截的阶梯预警 Hook（180K / 240K / +60K）
   --unguard               移除 tokenfat Claude Code Guard Hook
   --prune-zombies         安全归档 0 调用僵尸 Skill + MCP（加 --apply，可 --restore-zombies 还原）
@@ -245,6 +248,8 @@ ${c.bold('SUBCOMMANDS')}
                           Run the Lazy MCP aggregator proxy (only 2 meta-tools \`mcp_search\`/\`mcp_call\`, <=160 tok;
                           upstream servers spawn lazily on first call and are reclaimed after 120s idle)
   handoff [--out <file>] [--stdout] [--next <text>] [--redact] [--json]
+  discover [--days 30] [--limit 20] [--json]
+                          Rank uncompressed shell output from real sessions by tokens (missed savings, next compressors)
                           Generate a <=35-line \`.tokenfat-handoff.md\` locally in milliseconds at $0 LLM cost
                           (combines git branch/diffstat/recent commits + Anchor v2 state; alias: --handoff)
 
@@ -277,8 +282,8 @@ ${c.bold('ZERO-FRICTION COMPRESSION SUITE (--cure)')}
   --cure                  Preview full compression suite (0 persistent MCP by default; auto-cleans legacy tokenfat MCP)
   --cure --apply          Install for detected clients only (0 default MCP startup tax; 100% reversible via --uncure)
   --with-mcp              Opt-in with --cure --apply: register compact single-tool \`tokenfat\` MCP server (~106 tok)
-  --shell-diet            Opt-in with --cure --apply: live 20+ semantic shell compression (default: Bash untouched)
-  --no-shell-rewrite      Explicit alias keeping Bash commands untouched (default)
+  --shell-diet            Semantic shell compression (on by default since v0.7; Claude Code only rewrites commands your allow rules already permit)
+  --no-shell-rewrite      Turn shell compression off entirely (Bash commands untouched)
   --guard                 Install only the non-blocking staircase guard hook (180K / 240K / +60K)
   --unguard               Remove the tokenfat Claude Code Guard Hook
   --prune-zombies         Archive 0-call zombie Skills + zombie MCPs safely to ~/.tokenfat/ (use --apply)
@@ -371,7 +376,8 @@ function parseArgs(argv: string[]): ParsedCliArgs {
         res.subcommand === 'recall' ||
         res.subcommand === 'read' ||
         res.subcommand === 'mcp-proxy' ||
-        res.subcommand === 'handoff'
+        res.subcommand === 'handoff' ||
+        res.subcommand === 'discover'
       ) {
         res.subcommandArgs = argv.slice(i + 1);
         break;
@@ -642,6 +648,94 @@ function emitHandoffResult(
       opts.lang === 'zh'
         ? '  下一步：执行 `/clear` 或新开对话，然后发送：`读取 .tokenfat-handoff.md，从下一步继续。`'
         : '  Next: run `/clear` or start a fresh chat, then send: `Read .tokenfat-handoff.md and continue from Exact Next Step.`'
+    )
+  );
+}
+
+async function handleDiscoverSubcommand(subArgs: string[], homeDir: string, defaultLang: Lang): Promise<void> {
+  let lang: Lang = defaultLang;
+  let days = 30;
+  let limit = 20;
+  let minTokens = 300;
+  let json = false;
+  for (let i = 0; i < subArgs.length; i++) {
+    const arg = subArgs[i];
+    const next = subArgs[i + 1];
+    if (arg === '-h' || arg === '--help') {
+      console.log(
+        lang === 'zh'
+          ? '用法: tokenfat discover [--days 30] [--limit 20] [--min-tokens 300] [--json] [--zh]\n扫描真实会话历史，按 token 排出原样进入上下文、未被压缩的命令输出。'
+          : 'Usage: tokenfat discover [--days 30] [--limit 20] [--min-tokens 300] [--json] [--zh]\nScan real session history for shell output that entered context uncompressed, ranked by tokens.'
+      );
+      return;
+    } else if (arg === '--json') json = true;
+    else if (arg === '--zh') lang = 'zh';
+    else if (arg === '--en') lang = 'en';
+    else if ((arg === '--days' || arg === '--limit' || arg === '--min-tokens') && next && /^\d+$/.test(next)) {
+      const n = Number(next);
+      if (arg === '--days') days = Math.max(1, n);
+      else if (arg === '--limit') limit = Math.max(1, n);
+      else minTokens = n;
+      i++;
+    } else {
+      console.error(c.brightRed(`tokenfat discover: unknown option ${arg}`));
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  const bundle = await scanAllAgents({
+    agents: [...ALL_AGENTS],
+    days,
+    cwd: process.cwd(),
+    homeDir,
+    demo: false,
+    lang,
+    redactPrompts: true,
+  });
+  const report = discoverMissedSavings(bundle.sessions, { minTokens, limit });
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+
+  const zh = lang === 'zh';
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+  const label: Record<DiscoverStatus, string> = zh
+    ? { missed: '有压缩器·漏压', 'generic-only': '仅通用兜底', uncovered: '未覆盖', 'content-read': '内容读取' }
+    : { missed: 'missed', 'generic-only': 'generic only', uncovered: 'uncovered', 'content-read': 'content read' };
+  const line = c.dim('─'.repeat(78));
+  console.log('');
+  console.log(
+    c.bold(zh ? `🔎 tokenfat discover · 近 ${days} 天未压缩的命令输出` : `🔎 tokenfat discover · uncompressed shell output, last ${days} days`)
+  );
+  console.log(line);
+  console.log(
+    zh
+      ? `  ${report.sessionsScanned} 个会话 · ${report.shellCalls} 次命令 · 已压缩 ${report.alreadyCompressed} · 已手动截断 ${report.selfTrimmed}`
+      : `  ${report.sessionsScanned} sessions · ${report.shellCalls} shell calls · compressed ${report.alreadyCompressed} · hand-trimmed ${report.selfTrimmed}`
+  );
+  console.log(
+    zh
+      ? `  原样进上下文：漏压 ${c.yellow(k(report.missedTokens))} · 仅通用兜底 ${k(report.genericOnlyTokens)} · 未覆盖 ${k(report.uncoveredTokens)} tok（另有内容读取 ${k(report.contentReadTokens)}，不压）`
+      : `  Raw into context: missed ${c.yellow(k(report.missedTokens))} · generic-only ${k(report.genericOnlyTokens)} · uncovered ${k(report.uncoveredTokens)} tok (+${k(report.contentReadTokens)} content reads, never compressed)`
+  );
+  console.log(line);
+  if (report.rows.length === 0) {
+    console.log(zh ? '  没有发现超过阈值的未压缩命令输出。' : '  No uncompressed shell output above the threshold.');
+  }
+  for (const r of report.rows) {
+    const status = r.status === 'missed' ? c.yellow(label[r.status]) : r.status === 'uncovered' ? c.brightRed(label[r.status]) : c.cyan(label[r.status]);
+    console.log(
+      `  ${truncate(r.signature, 22).padEnd(22)} ${k(r.rawTokens).padStart(7)} tok  ×${String(r.calls).padEnd(4)} ${status}${r.compressor !== '-' && r.compressor !== 'generic' ? c.dim(` (${r.compressor})`) : ''}`
+    );
+  }
+  console.log(line);
+  console.log(
+    c.dim(
+      zh
+        ? '  漏压：已有压缩器但没生效（shell-diet 关闭，或 Claude Code 里该命令不在 allow 规则内）。\n  仅通用兜底 / 未覆盖：值得新增专用压缩器的候选。'
+        : '  missed: a compressor exists but did not run (shell diet off, or not in your Claude Code allow rules).\n  generic-only / uncovered: candidates for a dedicated compressor.'
     )
   );
 }
@@ -1501,6 +1595,10 @@ async function main(): Promise<void> {
   }
   if (args.subcommand === 'handoff') {
     handleHandoffSubcommand(args.subcommandArgs, homeDir, args.lang);
+    return;
+  }
+  if (args.subcommand === 'discover') {
+    await handleDiscoverSubcommand(args.subcommandArgs, homeDir, args.lang);
     return;
   }
 

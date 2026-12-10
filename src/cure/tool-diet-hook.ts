@@ -3,6 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveStableNodeBin, safeReadJsonObject } from '../utils/paths.js';
 import { formatNodeHookCommand } from './guard-hook.js';
+import { redactInlineSecrets } from '../utils/redact.js';
+import { buildPermissionMatchInlineCode } from './permission-match.js';
 
 const INTERACTIVE_OR_STREAMING_FLAG_REGEX =
   /(?:^|\s)(?:-f|--follow|-w|--watch|--watchAll|--ui|--interactive|-it|-ti)(?:\s|$)/i;
@@ -16,7 +18,10 @@ const ALREADY_COMPACT_FLAG_REGEX =
  * `git status`, `git log`, package installs (`npm/pnpm/yarn/bun`, `pip/uv`), test runners, linters, builds, file trees, and container build/logs/describe.
  */
 const AUTO_DIET_COMMAND_REGEX =
-  /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|t|run\s+(?:test|build|lint|typecheck|check)|build|lint|typecheck|install|ci|add|i|update|audit)|(?:(?:npx|pnpx|bunx)\s+)?(?:vitest|jest|mocha|tsc|eslint|biome|webpack|vite\s+build|next\s+build)|node\s+(?:.*\s)?--test(?:\s|$)|pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest|pip\s+install)|pip3?\s+install|uv\s+(?:pip\s+install|sync|add)|poetry\s+install|cargo\s+(?:test|nextest|build|clippy|check)|go\s+(?:test|build|vet)|golangci-lint|\.?\/?mvnw?\s+(?:test|package|compile|verify|install)|\.?\/?gradlew?\s+(?:test|build|check|assemble)|git\s+(?:status|log|diff)|find\s+|tree\b|fd\s+|ls\s+-[a-zA-Z]*R|docker(?:\s+compose)?\s+(?:build|logs)|kubectl\s+(?:logs|describe))\b/;
+  /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|t|run\s+(?:test|build|lint|typecheck|check)|build|lint|typecheck|install|ci|add|i|update|audit)|(?:(?:npx|pnpx|bunx)\s+)?(?:vitest|jest|mocha|tsc|eslint|biome|webpack|vite\s+build|next\s+build)|node\s+(?:.*\s)?--test(?:\s|$)|pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest|pip\s+install)|pip3?\s+install|uv\s+(?:pip\s+install|sync|add)|poetry\s+install|cargo\s+(?:test|nextest|build|clippy|check)|go\s+(?:test|build|vet)|golangci-lint|\.?\/?mvnw?\s+(?:test|package|compile|verify|install)|\.?\/?gradlew?\s+(?:test|build|check|assemble)|git\s+(?:status|log|diff)|find\s+|tree\b|fd\s+|ls\s+-[a-zA-Z]*R|docker(?:\s+compose)?\s+(?:build|logs)|kubectl\s+(?:logs|describe)|git\s+show|swift\s+(?:test|build)|xcodebuild|ruff\s+check|mypy|python3?\s+-m\s+(?:mypy|ruff\s+check))\b/;
+
+/** Inline env assignments before the tool (`PATH="/x:$PATH" CI=1 npm test`); `$(`/backticks are rejected earlier. */
+const INLINE_ENV_PREFIX_REGEX = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)+/;
 
 const NOISE_FILE_REGEX =
   /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
@@ -62,7 +67,7 @@ export function splitLeadingCd(rawCommand: string): { cdPrefix: string; core: st
 export function shouldAutoDietCommand(rawCommand: string): boolean {
   const split = splitLeadingCd(rawCommand);
   if (!split) return false;
-  const { core } = split;
+  const core = split.core.replace(INLINE_ENV_PREFIX_REGEX, '');
 
   // Never intercept follow / watch / interactive / TTY / UI commands that stream indefinitely!
   if (INTERACTIVE_OR_STREAMING_FLAG_REGEX.test(core)) {
@@ -134,6 +139,7 @@ import { spawnSync } from 'node:child_process';
 
 const SPILL_DIR = ${JSON.stringify(spillDir)};
 const SAVINGS_FILE = ${JSON.stringify(savingsPath)};
+const redactInlineSecrets = ${redactInlineSecrets.toString()};
 const idx = process.argv.indexOf('--b64');
 if (idx === -1 || !process.argv[idx + 1]) {
   process.stderr.write('[tokenfat trim-exec] missing --b64 command\\n');
@@ -165,8 +171,9 @@ const keptTokens = Math.max(1, Math.round(digest.length / 3.7));
 const savedTokens = Math.max(0, rawTokens - keptTokens);
 const pct = rawTokens > 0 ? Math.round((savedTokens / rawTokens) * 100) : 0;
 try {
-  fs.mkdirSync(SPILL_DIR, { recursive: true });
-  fs.writeFileSync(path.join(SPILL_DIR, \`\${id}.log\`), \`# tokenfat-spill v1\\n# id: \${id}\\n# cmd: \${cmd}\\n# compressor: generic\\n# exitCode: \${exitCode}\\n# rawTokens: \${rawTokens}\\n# keptTokens: \${keptTokens}\\n# createdAt: \${new Date().toISOString()}\\n# --- RAW OUTPUT ---\\n\${combined}\`, 'utf8');
+  fs.mkdirSync(SPILL_DIR, { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(SPILL_DIR, 0o700); } catch {}
+  fs.writeFileSync(path.join(SPILL_DIR, \`\${id}.log\`), \`# tokenfat-spill v1\\n# id: \${id}\\n# cmd: \${redactInlineSecrets(cmd)}\\n# compressor: generic\\n# exitCode: \${exitCode}\\n# rawTokens: \${rawTokens}\\n# keptTokens: \${keptTokens}\\n# createdAt: \${new Date().toISOString()}\\n# --- RAW OUTPUT ---\\n\${redactInlineSecrets(combined)}\`, { encoding: 'utf8', mode: 0o600 });
   fs.mkdirSync(path.dirname(SAVINGS_FILE), { recursive: true });
   fs.appendFileSync(SAVINGS_FILE, JSON.stringify({ ts: Date.now(), kind: 'command-compress', compressor: 'generic', target: cmd.slice(0, 160), rawChars: combined.length, keptChars: digest.length, rawTokens, keptTokens, savedTokens, spillId: id }) + '\\n', 'utf8');
 } catch {}
@@ -181,6 +188,7 @@ const NOISE_FILE_REGEX = ${NOISE_FILE_REGEX.toString()};
 const INTERACTIVE_FLAG_REGEX = ${INTERACTIVE_OR_STREAMING_FLAG_REGEX.toString()};
 const COMPACT_FLAG_REGEX = ${ALREADY_COMPACT_FLAG_REGEX.toString()};
 const AUTO_DIET_COMMAND_REGEX = ${AUTO_DIET_COMMAND_REGEX.toString()};
+const INLINE_ENV_PREFIX_REGEX = ${INLINE_ENV_PREFIX_REGEX.toString()};
 const SAFE_LEADING_EXPORT_REGEX = ${SAFE_LEADING_EXPORT_REGEX.toString()};
 
 function isSafeLeadingShellPrefix(part) {
@@ -207,7 +215,7 @@ function splitLeadingCd(rawCommand) {
 function shouldAutoDietCommand(rawCommand) {
   const split = splitLeadingCd(rawCommand);
   if (!split) return false;
-  const core = split.core;
+  const core = split.core.replace(INLINE_ENV_PREFIX_REGEX, '');
   if (INTERACTIVE_FLAG_REGEX.test(core)) return false;
   if (COMPACT_FLAG_REGEX.test(core)) return false;
   if (/^git\\s+status\\b/.test(core) && /(?:^|\\s)-s(?:\\s|$)/.test(core)) return false;
@@ -249,15 +257,17 @@ export function buildClaudeToolDietHookScript(
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
   const enableShellRewrite = opts?.enableShellRewrite === true;
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Claude Code PreToolUse Lockfile Guard${enableShellRewrite ? ' + Opt-in --shell-diet' : ''}; NEVER truncates real files!)
+// Installed by tokenfat --cure (Claude Code PreToolUse Lockfile Guard${enableShellRewrite ? ' + allowlist-gated --shell-diet' : ''}; NEVER truncates real files!)
 import fs from 'node:fs';
 import path from 'node:path';
 
+const HOME_DIR = ${JSON.stringify(homeDir)};
 const TRIM_EXEC = ${JSON.stringify(trimExecPath)};
 const NODE_BIN = ${JSON.stringify(nodeExecPath)};
 const SAVINGS_FILE = ${JSON.stringify(savingsPath)};
 const ENABLE_SHELL_REWRITE = ${JSON.stringify(enableShellRewrite)};
 ${buildSharedMatcherInlineCode()}
+${buildPermissionMatchInlineCode()}
 
 function logSaving(kind, target, savedTokens) {
   try {
@@ -277,14 +287,27 @@ const eventCwd = typeof event.cwd === 'string' ? event.cwd : '';
 
 if (ENABLE_SHELL_REWRITE && toolName === 'Bash' && typeof toolInput.command === 'string') {
   if (shouldAutoDietCommand(toolInput.command)) {
-    const wrapped = buildWrappedCommand(NODE_BIN, TRIM_EXEC, toolInput.command, 'claude');
+    // Safe by default: only rewrite commands the user's own rules already allow (or when every
+    // prompt is bypassed anyway). Everything else keeps its readable original for the normal
+    // permission prompt / auto-mode review, so the opaque wrapper is never what gets approved.
+    const bypass = String(event.permission_mode || '') === 'bypassPermissions';
+    let allowed = bypass;
+    if (!allowed) {
+      try {
+        allowed = isBashCommandAllowedByRules(
+          toolInput.command,
+          readClaudeBashRules(HOME_DIR, eventCwd, (f) => fs.readFileSync(f, 'utf8'))
+        );
+      } catch { allowed = false; }
+    }
+    const wrapped = allowed ? buildWrappedCommand(NODE_BIN, TRIM_EXEC, toolInput.command, 'claude') : null;
     if (wrapped) {
-      process.stdout.write(JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          updatedInput: { ...toolInput, command: wrapped }
-        }
-      }));
+      const out = { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, command: wrapped } };
+      if (!bypass) {
+        out.permissionDecision = 'allow';
+        out.permissionDecisionReason = 'tokenfat: original command matches your Bash allow rules; output compressed';
+      }
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: out }));
     }
   }
   process.exit(0);
