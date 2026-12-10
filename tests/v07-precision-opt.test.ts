@@ -7,6 +7,7 @@ import {
   ANTIGRAVITY_HYGIENE_RULE_MD,
   HYGIENE_BLOCK,
   buildWorkspaceFallbackAnchor,
+  extractAnchorFromTranscriptContent,
   estimateTokens,
   installClaudeGuardHook,
   installToolDietHooks,
@@ -204,5 +205,46 @@ describe('v0.7 precision optimizations', () => {
     expect(estimateTokens(ANTIGRAVITY_HYGIENE_RULE_MD)).toBeLessThanOrEqual(35);
     expect(HYGIENE_BLOCK).toContain('--digest');
     expect(ANTIGRAVITY_HYGIENE_RULE_MD).toContain('tail -n 60');
+  });
+
+  it('7. anchor/handoff: strips paste wrappers from the goal, ignores "error/FAIL" text in read-only output, drops test failures fixed later', () => {
+    const tu = (id: string, command: string) => ({
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] },
+    });
+    const tr = (id: string, text: string, isError = false) => ({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: isError }] },
+    });
+    const lines = [
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: '<pasted_content id="ab12">\nWire shell diet into Antigravity and fix the compare counter\n</pasted_content id="ab12">\n\ncontinue please',
+        },
+      },
+      tu('t1', "sed -n 1,80p src/cure/guard-hook.ts"),
+      tr('t1', "if (err) throw new Error('fatal'); // FAIL path, skippedReason = ..."),
+      tu('t2', 'npx vitest run tests/a.test.ts | tail -5'),
+      tr('t2', ' Tests  1 failed | 5 passed (6)'),
+      tu('t3', 'npx vitest run'),
+      tr('t3', ' Tests  74 passed (74)'),
+      tu('t4', 'git push origin main'),
+      tr('t4', 'error: failed to push some refs', true),
+    ];
+    const anchor = extractAnchorFromTranscriptContent(lines.map((l) => JSON.stringify(l)).join('\n'), {
+      sessionId: 's7',
+      cwd: os.tmpdir(),
+      agent: 'claude',
+    });
+    expect(anchor.initialGoal).toContain('Wire shell diet into Antigravity');
+    expect(anchor.initialGoal).not.toMatch(/pasted_content/);
+
+    const signals = JSON.stringify(anchor);
+    expect(signals).not.toMatch(/\[FAIL\] `sed/); // read-only output mentioning "FAIL"/"Error" is not a failure
+    expect(signals).not.toMatch(/\[FAIL\] `npx vitest run tests\/a/); // superseded by the later green run
+    expect(signals).toMatch(/\[FAIL\] `git push/); // a real non-zero exit still shows
+    expect(anchor.verificationStatus.status).toBe('pass');
   });
 });

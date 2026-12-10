@@ -174,6 +174,16 @@ const CMD_TOOL_NAMES = new Set([
 const ERR_SIGNAL_REGEX =
   /(?:\b(?:error|fail|failed|exception|traceback|panic|fatal|assertionerror)\b|\bTS\d{4}:|\bERR!|Command exited with code [1-9]|Exit code:\s*[1-9])/i;
 
+/**
+ * Output-text error heuristics only apply to verification commands (test/build/lint/typecheck),
+ * whose failures can hide behind a 0 exit code (e.g. `npx vitest run | tail`). For everything else
+ * (grep/sed/cat/git log...) the output is file content, so words like "error" or "FAIL" in it
+ * must not mark the command as failed: trust the client's real exit status instead.
+ */
+function outputSignalsError(isVerify: boolean, text: string): boolean {
+  return isVerify && ERR_SIGNAL_REGEX.test(text.slice(0, 4000));
+}
+
 const TRIVIAL_INTENT_REGEX =
   /^(?:ok|okay|yes|yep|continue|go on|go ahead|next|done|thanks|thx|继续|好的|好|行|可以|嗯|谢谢|\W+)$/i;
 
@@ -323,6 +333,8 @@ function cleanUserText(raw: string): string {
     .replace(/<command-name>[\s\S]*?<\/command-name>/gi, '')
     .replace(/<command-message>[\s\S]*?<\/command-message>/gi, '')
     .replace(/<command-args>[\s\S]*?<\/command-args>/gi, '')
+    // Harness wrappers around pasted text: drop the tags, keep the user's pasted content
+    .replace(/<\/?pasted_content\b[^>]*>/gi, '')
     .replace(/<\/?USER_REQUEST>/gi, '')
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, '')
     .trim();
@@ -1731,11 +1743,11 @@ export function extractAnchorFromTranscriptContent(
             const head = resultText.slice(0, 800);
             const explicitExitZero =
               gen?.status !== 'ERROR' && /Command exited with code 0\b/i.test(head);
+            const analyzed = analyzeShellCommand(cmd, 75);
             const isErr =
               gen?.status === 'ERROR' ||
               /Command exited with code [1-9]/i.test(head) ||
-              (!explicitExitZero && ERR_SIGNAL_REGEX.test(resultText.slice(0, 4000)));
-            const analyzed = analyzeShellCommand(cmd, 75);
+              (!explicitExitZero && outputSignalsError(analyzed.isVerify, resultText));
             rawCommands.push({
               id: `agy-${idx}-${k}`,
               cmd: analyzed.summary,
@@ -1831,10 +1843,11 @@ export function extractAnchorFromTranscriptContent(
         const outText =
           typeof payload.output === 'string' ? payload.output : JSON.stringify(payload.output ?? '');
         const explicitExitZero = /(?:exit code|exited with code)[:\s]+0\b/i.test(outText.slice(0, 320));
+        const cmdIdx = codexCmdIndexById.get(payload.call_id);
         const isErr =
           /(?:exit code|exited with code)[:\s]+[1-9]/i.test(outText.slice(0, 320)) ||
-          (!explicitExitZero && ERR_SIGNAL_REGEX.test(outText.slice(0, 4000)));
-        const cmdIdx = codexCmdIndexById.get(payload.call_id);
+          (!explicitExitZero &&
+            outputSignalsError(cmdIdx !== undefined && rawCommands[cmdIdx].isVerify, outText));
         if (cmdIdx !== undefined && isErr) {
           rawCommands[cmdIdx].isError = true;
           rawCommands[cmdIdx].snippet = pickFirstErrorSnippet(outText);
@@ -1878,8 +1891,10 @@ export function extractAnchorFromTranscriptContent(
             if (cleaned) textChunks.push(cleaned);
           } else if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
             const outText = extractTextBlock(b.content);
-            const isErr = Boolean(b.is_error) || ERR_SIGNAL_REGEX.test(outText.slice(0, 4000));
             const cmdIdx = claudeCmdIndexById.get(b.tool_use_id);
+            const isErr =
+              Boolean(b.is_error) ||
+              outputSignalsError(cmdIdx !== undefined && rawCommands[cmdIdx].isVerify, outText);
             if (cmdIdx !== undefined) {
               if (isErr) {
                 rawCommands[cmdIdx].isError = true;
@@ -2016,9 +2031,9 @@ export function extractAnchorFromTranscriptContent(
                   ? JSON.stringify(tc.result)
                   : '';
           if (cmd) {
-            const isErr =
-              tc.status === 'error' || Boolean(tc.error) || ERR_SIGNAL_REGEX.test(resText.slice(0, 4000));
             const analyzed = analyzeShellCommand(cmd, 75);
+            const isErr =
+              tc.status === 'error' || Boolean(tc.error) || outputSignalsError(analyzed.isVerify, resText);
             rawCommands.push({
               id: `gc-${idx}-${k}`,
               cmd: analyzed.summary,
@@ -2062,11 +2077,15 @@ export function extractAnchorFromTranscriptContent(
   const failingRaw: RawCmdEntry[] = [];
   const verifyEntries: RawCmdEntry[] = [];
 
+  let sawPassingVerify = false;
   for (let i = rawCommands.length - 1; i >= 0; i--) {
     const entry = rawCommands[i];
     if (entry.isVerify && verifyEntries.length < 3) {
       verifyEntries.push(entry);
     }
+    if (entry.isVerify && !entry.isError) sawPassingVerify = true;
+    // An older test/build failure already fixed by a later passing run is history, not a live problem
+    if (entry.isVerify && entry.isError && sawPassingVerify) continue;
     const lineStr = entry.isError
       ? `[FAIL] \`${entry.cmd}\`${entry.snippet ? ` -> ${entry.snippet}` : ''}`
       : `[OK] \`${entry.cmd}\``;
