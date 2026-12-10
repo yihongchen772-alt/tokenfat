@@ -5,10 +5,8 @@ const START_MARKER = '<!-- tokenfat:hygiene:start -->';
 const END_MARKER = '<!-- tokenfat:hygiene:end -->';
 
 export const HYGIENE_BLOCK = `${START_MARKER}
-## Token Hygiene
-- Large dir/file: \`npx tokenfat --digest <path>\` first.
-- Long logs: \`| tail -n 60\` or errors only.
-- Skip lockfiles, \`*.min.*\`, \`*.map\`.
+- Large path: \`npx tokenfat --digest <p>\`
+- Logs: \`| tail -n 60\`; skip lock/\`*.min.*\`/\`*.map\`
 ${END_MARKER}`;
 
 export function injectHygieneIntoFile(filePath: string): 'created' | 'updated' | 'unchanged' {

@@ -114,6 +114,8 @@ export {
   saveAnchorToDisk,
   findAndBuildWorkspaceAnchor,
   refreshAnchorFromTranscript,
+  isSafeHandoffProjectDir,
+  writeSilentHandoffFromAnchor,
   loadSavedAnchor,
   runCompactAnchorHookCli,
   resolveBundledCompactAnchorPath,

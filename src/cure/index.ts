@@ -250,6 +250,7 @@ export function executeCure(report: AuditReport, opts: CureOptions): CureExecuti
   // 1. Non-blocking staircase guard hook (180K / 240K / +60K)
   const guardInstalled = installClaudeGuardHook(opts.homeDir, guardConfig, {
     onlyIfClaudeExists: true,
+    lang: opts.lang,
   });
   if (guardInstalled.skippedReason && detected.claudeCode) {
     warnings.push(guardInstalled.skippedReason);

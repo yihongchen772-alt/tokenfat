@@ -127,6 +127,7 @@ export interface RefreshAnchorInput {
   logEvent?: boolean;
   lang?: Lang;
   maxTokens?: number;
+  writeHandoff?: boolean;
 }
 
 const ANCHOR_MARKER = 'compact-anchor.mjs';
@@ -2707,6 +2708,193 @@ export function findAndBuildWorkspaceAnchor(
   return { found: false };
 }
 
+const HANDOFF_PROJECT_MARKERS = [
+  '.git',
+  'package.json',
+  'pyproject.toml',
+  'Cargo.toml',
+  'go.mod',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+  'Makefile',
+  'CMakeLists.txt',
+  'composer.json',
+  'Gemfile',
+  'tsconfig.json',
+];
+
+function safeRealpath(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * Returns true ONLY when `cwd` is a real project directory (inside a git repo or containing
+ * a standard project manifest) and is NEVER `/`, `$HOME`, or `os.tmpdir()` root.
+ */
+export function isSafeHandoffProjectDir(cwd?: string, homeDir?: string): boolean {
+  if (!cwd || !cwd.trim()) return false;
+  try {
+    const resolved = safeRealpath(cwd.trim());
+    const st = fs.statSync(resolved);
+    if (!st.isDirectory()) return false;
+
+    const root = path.parse(resolved).root;
+    if (resolved === root) return false;
+
+    const resolvedHome = safeRealpath(homeDir || os.homedir());
+    if (resolved === resolvedHome) return false;
+
+    const resolvedTmp = safeRealpath(os.tmpdir());
+    if (resolved === resolvedTmp) return false;
+
+    if (findGitRepoInfo(resolved) !== null) return true;
+
+    for (const marker of HANDOFF_PROJECT_MARKERS) {
+      if (fs.existsSync(path.join(resolved, marker))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+const HANDOFF_FILE_NAME = '.tokenfat-handoff.md';
+const AUTO_HANDOFF_MARKER = 'auto-prepared by tokenfat';
+/** A handoff the user (or /handoff) produced this recently is never clobbered by the silent guard. */
+const MANUAL_HANDOFF_FRESH_MS = 15 * 60 * 1000;
+
+/**
+ * Keeps the auto-written handoff out of `git status` by listing it in the repo-local
+ * `.git/info/exclude` (never touches the tracked `.gitignore`). Fail-open.
+ */
+function ensureHandoffGitExcluded(dir: string): void {
+  try {
+    const info = findGitRepoInfo(dir);
+    if (!info) return;
+    let gitDir = path.dirname(info.headPath);
+    // Linked worktrees keep info/exclude in the common git dir
+    const commonDirFile = path.join(gitDir, 'commondir');
+    if (fs.existsSync(commonDirFile)) {
+      gitDir = path.resolve(gitDir, fs.readFileSync(commonDirFile, 'utf8').trim());
+    }
+    const excludePath = path.join(gitDir, 'info', 'exclude');
+    const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+    if (existing.split(/\r?\n/).some((l) => l.trim() === HANDOFF_FILE_NAME || l.trim() === `/${HANDOFF_FILE_NAME}`)) {
+      return;
+    }
+    fs.mkdirSync(path.dirname(excludePath), { recursive: true });
+    const sep = existing && !existing.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(excludePath, `${sep}${HANDOFF_FILE_NAME}\n`, 'utf8');
+  } catch {
+    // fail-open
+  }
+}
+
+/** True when an existing handoff was written by a human / explicit /handoff within the fresh window. */
+function isFreshManualHandoff(filePath: string, nowMs = Date.now()): boolean {
+  try {
+    const st = fs.statSync(filePath);
+    if (nowMs - st.mtimeMs > MANUAL_HANDOFF_FRESH_MS) return false;
+    const head = fs.readFileSync(filePath, 'utf8').slice(0, 400);
+    return !head.includes(AUTO_HANDOFF_MARKER);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Silently writes a deterministic, <=35-line `.tokenfat-handoff.md` from an AnchorData snapshot
+ * (0 LLM cost, atomic tmp+rename, strictly fail-open, only in valid project directories).
+ */
+export function writeSilentHandoffFromAnchor(
+  anchor: AnchorData,
+  cwd?: string,
+  opts?: { homeDir?: string; lang?: Lang }
+): string | null {
+  const targetDir = (cwd && cwd.trim()) || anchor.cwd;
+  if (!isSafeHandoffProjectDir(targetDir, opts?.homeDir)) return null;
+
+  const outPath = path.join(path.resolve(targetDir), HANDOFF_FILE_NAME);
+  // Never overwrite a richer handoff the user just generated; it is already "ready".
+  if (isFreshManualHandoff(outPath)) return outPath;
+
+  try {
+    const isZh = (opts?.lang ?? anchor.lang) === 'zh';
+    const ts = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    const branchPart = anchor.branch ? ` · \`${anchor.branch}\`` : '';
+    const peakPart = anchor.peakContextTokens > 0 ? ` · ~${Math.round(anchor.peakContextTokens / 1000)}K ctx` : '';
+
+    const lines: string[] = [
+      '# .tokenfat-handoff.md',
+      `<!-- ${AUTO_HANDOFF_MARKER} >=180K guard · 0 LLM tokens -->`,
+      `- **Context**: \`${anchor.projectName}\`${branchPart}${peakPart} · \`${ts}\``,
+      '',
+      isZh ? '## 当前目标' : '## Goal',
+      `- ${cleanSingleLine(anchor.initialGoal || (isZh ? `继续 ${anchor.projectName} 开发` : `Continue work in ${anchor.projectName}`), 115)}`,
+    ];
+
+    const files = anchor.modifiedFiles.slice(0, 8);
+    if (files.length > 0 || anchor.gitStatus.length > 0) {
+      lines.push('', isZh ? '## 已改文件与工作区状态' : '## Modified Files & Workspace State');
+      if (files.length > 0) {
+        lines.push(`- ${isZh ? '活跃文件' : 'Active files'}: ${files.map((f) => `\`${cleanSingleLine(f, 64)}\``).join(', ')}`);
+      }
+      for (const gs of anchor.gitStatus.slice(0, 5)) {
+        lines.push(`- \`${cleanSingleLine(gs, 90)}\``);
+      }
+    }
+
+    const notes = [...anchor.decisions.slice(0, 2), ...anchor.constraints.slice(0, 2)];
+    if (notes.length > 0) {
+      lines.push('', isZh ? '## 关键决策与约束' : '## Decisions & Constraints');
+      for (const n of notes) {
+        lines.push(`- ${cleanSingleLine(n, 110)}`);
+      }
+    }
+
+    if (anchor.verificationStatus.lastChecks.length > 0) {
+      lines.push('', isZh ? '## 验证状态' : '## Verification');
+      lines.push(
+        `- ${anchor.verificationStatus.status.toUpperCase()}: ${anchor.verificationStatus.lastChecks
+          .slice(0, 3)
+          .map((c) => cleanSingleLine(c, 70))
+          .join(' | ')}`
+      );
+    }
+
+    const nextStep =
+      anchor.openItems[0] ||
+      anchor.latestIntents[anchor.latestIntents.length - 1] ||
+      anchor.recoveryInstruction ||
+      (isZh ? '检查工作区改动并继续当前任务' : 'Review workspace changes and continue current task');
+    lines.push('', isZh ? '## 下一步' : '## Exact Next Step', `- ${cleanSingleLine(nextStep, 115)}`);
+
+    const resumeLine = isZh
+      ? '> 恢复指令：阅读 `.tokenfat-handoff.md` 并从「下一步」继续。'
+      : '> Resume: Read `.tokenfat-handoff.md` and continue from Exact Next Step.';
+    lines.push('', resumeLine);
+
+    let clamped = lines;
+    if (clamped.length > ANCHOR_MAX_LINES) {
+      clamped = [...clamped.slice(0, ANCHOR_MAX_LINES - 1), resumeLine];
+    }
+
+    const content = redactInlineSecrets(clamped.join('\n')) + '\n';
+    ensureHandoffGitExcluded(path.resolve(targetDir));
+    const tmpPath = `${outPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, outPath);
+    return outPath;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Shared single-source-of-truth refresh helper invoked by:
  * - PreCompact / PreCompress / preCompact / Stop hooks across all 5 clients
@@ -2750,6 +2938,12 @@ export function refreshAnchorFromTranscript(input: RefreshAnchorInput = {}): Anc
 
   try {
     saveAnchorToDisk(homeDir, anchor, anchorsDir);
+    if (input.writeHandoff) {
+      writeSilentHandoffFromAnchor(anchor, input.cwd || anchor.cwd, {
+        homeDir,
+        lang: input.lang,
+      });
+    }
     if (input.logEvent) {
       appendSavingsEvent(savingsFile, {
         kind: 'compact-anchor',

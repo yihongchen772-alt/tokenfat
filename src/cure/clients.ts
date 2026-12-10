@@ -108,7 +108,7 @@ function buildTokenfatSkillMd(cliPath: string | undefined, lang: Lang = 'en'): s
   const langFlag = lang === 'zh' ? ' --zh' : '';
   return `---
 name: tokenfat
-description: Local token waste audit, folder/file digest, lossless session anchors, and before/after savings via CLI (or optional MCP).
+description: Token audit, digest, symbol read, run/recall, anchors & savings CLI.
 ---
 
 # tokenfat — Smart Digest, Lossless Anchors & Context Diet Skill
@@ -143,7 +143,7 @@ function buildHandoffSkillMd(cliPath: string | undefined, lang: Lang = 'en'): st
   const langFlag = lang === 'zh' ? ' --zh' : '';
   return `---
 name: handoff
-description: Generate <=35-line .tokenfat-handoff.md locally at 0 LLM cost before /clear.
+description: Zero-LLM <=35-line .tokenfat-handoff.md before /clear.
 ---
 
 # Zero-LLM Context Handoff
@@ -166,11 +166,9 @@ Then tell the user in 2 lines:
 `;
 }
 
-export const ANTIGRAVITY_HYGIENE_RULE_MD = `# Token Hygiene
-<!-- installed by tokenfat -->
-- Large dir/file: \`npx tokenfat --digest <path>\` first.
-- Long logs: \`| tail -n 60\` or errors only.
-- Skip lockfiles, \`*.min.*\`, \`*.map\`.
+export const ANTIGRAVITY_HYGIENE_RULE_MD = `<!-- installed by tokenfat -->
+- Large path: \`npx tokenfat --digest <p>\`
+- Logs: \`| tail -n 60\`; skip lock/\`*.min.*\`/\`*.map\`
 `;
 
 /**
@@ -203,6 +201,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const CONFIG = ${JSON.stringify(safeConfig)};
 const IS_ZH = ${JSON.stringify(isZh)};
 const TOKENFAT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const HOME_DIR = path.dirname(TOKENFAT_DIR);
 const STATE_FILE = path.join(TOKENFAT_DIR, 'guard-state.json');
 const ANCHORS_DIR = path.join(TOKENFAT_DIR, 'anchors');
 const ANCHOR_MODULE = path.join(TOKENFAT_DIR, 'compact-anchor.mjs');
@@ -323,40 +322,68 @@ let stateChanged = false;
 let nextNotified = Number(prev.lastNotified || 0);
 let nextAnchor = Number(prev.lastAnchor || 0);
 
+const workspaceRoots = Array.isArray(event.workspaceRoots)
+  ? event.workspaceRoots
+  : (Array.isArray(event.workspace_roots) ? event.workspace_roots : []);
+const eventCwd = typeof event.cwd === 'string' && event.cwd
+  ? event.cwd
+  : (typeof workspaceRoots[0] === 'string' ? workspaceRoots[0] : '');
+
+const crossedReminder = reminderMilestone > nextNotified;
+let refreshedAnchor = null;
+let handoffWritten = false;
+
 // Silent zero-token deterministic anchor refresh at 150K / 180K / 240K (+60K)
-if (anchorMilestone > nextAnchor) {
+// + silent .tokenfat-handoff.md refresh in valid project dirs when crossing >=180K
+if ((anchorMilestone > nextAnchor || crossedReminder) && fs.existsSync(ANCHOR_MODULE)) {
+  if (anchorMilestone > nextAnchor) {
+    nextAnchor = anchorMilestone;
+    stateChanged = true;
+  }
+  try {
+    const mod = await import(pathToFileURL(ANCHOR_MODULE).href);
+    if (typeof mod.refreshAnchorFromTranscript === 'function') {
+      refreshedAnchor = mod.refreshAnchorFromTranscript({
+        transcriptPath,
+        sessionId: typeof event.conversationId === 'string' ? event.conversationId : '',
+        cwd: eventCwd,
+        agent: 'antigravity',
+        homeDir: HOME_DIR,
+        anchorsDir: ANCHORS_DIR,
+        logEvent: false,
+        lang: IS_ZH ? 'zh' : 'en',
+      });
+    }
+    if (crossedReminder && refreshedAnchor && typeof mod.writeSilentHandoffFromAnchor === 'function') {
+      handoffWritten = Boolean(
+        mod.writeSilentHandoffFromAnchor(refreshedAnchor, eventCwd || refreshedAnchor.cwd, {
+          homeDir: HOME_DIR,
+          lang: IS_ZH ? 'zh' : 'en',
+        })
+      );
+    }
+  } catch {}
+} else if (anchorMilestone > nextAnchor) {
   nextAnchor = anchorMilestone;
   stateChanged = true;
-  if (fs.existsSync(ANCHOR_MODULE)) {
-    try {
-      const mod = await import(pathToFileURL(ANCHOR_MODULE).href);
-      if (typeof mod.refreshAnchorFromTranscript === 'function') {
-        mod.refreshAnchorFromTranscript({
-          transcriptPath,
-          sessionId: typeof event.conversationId === 'string' ? event.conversationId : '',
-          cwd: typeof event.cwd === 'string' ? event.cwd : '',
-          anchorsDir: ANCHORS_DIR,
-          logEvent: false,
-        });
-      }
-    } catch {}
-  }
 }
 
 let output = '{}';
 // Staircase deduplicated 0-token user_markdown reminder ONLY when crossing 180K, 240K, +60K
-if (reminderMilestone > nextNotified) {
+if (crossedReminder) {
   nextNotified = reminderMilestone;
   stateChanged = true;
   const k = Math.round(lastCtx / 1000);
+  const perTurnUsd = ((lastCtx / 1_000_000) * 0.5).toFixed(2);
   const isCritical = lastCtx >= CONFIG.critTokens;
-  const md = isCritical
+  const icon = isCritical ? '🔴' : '🟡';
+  const md = handoffWritten
     ? (IS_ZH
-      ? \`> 🔴 **tokenfat 提醒**：当前上下文已突破 **\${k}K Token**（已静默刷新无损锚点）。建议说 **「做个 handoff」** 或新开对话保持回答精准高速。\`
-      : \`> 🔴 **tokenfat**: Session context crossed **\${k}K tokens** (lossless anchor refreshed). Consider saying **"handoff"** or starting a fresh chat to keep reasoning sharp.\`)
+      ? \`> \${icon} **tokenfat 提醒**：当前上下文已\${isCritical ? '突破' : '达'} **\${k}K Token**（~\${k}K ctx ≈ $\${perTurnUsd}/轮）。已备好 \\\`.tokenfat-handoff.md\\\`，随时 \\\`/clear\\\` 或新开对话即可无痛换场。\`
+      : \`> \${icon} **tokenfat**: Session context crossed **\${k}K tokens** (~\${k}K ctx ≈ $\${perTurnUsd}/turn). \\\`.tokenfat-handoff.md\\\` is ready — run \\\`/clear\\\` or start a fresh chat anytime for a seamless switch.\`)
     : (IS_ZH
-      ? \`> 🟡 **tokenfat 提醒**：当前上下文已达 **\${k}K Token**（已静默保存无损锚点）。切换新子任务时建议 **「做个 handoff」** 开新对话。\`
-      : \`> 🟡 **tokenfat**: Session context crossed **\${k}K tokens** (lossless anchor saved). Consider a quick **"handoff"** + fresh chat before switching tasks.\`);
+      ? \`> \${icon} **tokenfat 提醒**：当前上下文已\${isCritical ? '突破' : '达'} **\${k}K Token**（~\${k}K ctx ≈ $\${perTurnUsd}/轮，已静默保存无损锚点）。建议说 **「做个 handoff」** 或新开对话保持回答精准高速。\`
+      : \`> \${icon} **tokenfat**: Session context crossed **\${k}K tokens** (~\${k}K ctx ≈ $\${perTurnUsd}/turn, lossless anchor saved). Consider saying **"handoff"** or starting a fresh chat to keep reasoning sharp.\`);
   output = JSON.stringify({
     injectSteps: [{ systemMessage: { systemMessage: '', metadata: { user_markdown: md } } }],
   });

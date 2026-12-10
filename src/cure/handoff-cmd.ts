@@ -18,7 +18,7 @@ function buildHandoffRunCmd(cliPath?: string, lang?: Lang): string {
 export function buildClaudeHandoffCommandMd(cliPath?: string, lang?: Lang): string {
   const cmd = buildHandoffRunCmd(cliPath, lang);
   return `---
-description: Generate a <=35-line .tokenfat-handoff.md locally at 0 LLM cost so you can /clear without losing state (installed by tokenfat)
+description: Zero-LLM <=35-line .tokenfat-handoff.md before /clear (installed by tokenfat)
 ---
 
 Prefer ZERO-LLM local generation first (milliseconds, $0 model tokens):
@@ -39,7 +39,7 @@ Then reply in 2 lines telling the user:
 
 export function buildGeminiHandoffCommandToml(cliPath?: string, lang?: Lang): string {
   const cmd = buildHandoffRunCmd(cliPath, lang);
-  return `description = "Generate a <=35-line .tokenfat-handoff.md locally at 0 LLM cost so you can /clear without losing state (installed by tokenfat)"
+  return `description = "Zero-LLM <=35-line .tokenfat-handoff.md before /clear (installed by tokenfat)"
 prompt = """
 Prefer ZERO-LLM local generation first (milliseconds, $0 model tokens):
 

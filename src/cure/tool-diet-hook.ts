@@ -21,6 +21,13 @@ const AUTO_DIET_COMMAND_REGEX =
 const NOISE_FILE_REGEX =
   /(?:^|[/\\])(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|.*\.min\.(?:js|css)|.*\.js\.map|.*\.css\.map)$/i;
 
+const SAFE_LEADING_EXPORT_REGEX =
+  /^export\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s&|;<>`]+)(?:\s+|$))+$/;
+
+function isSafeLeadingShellPrefix(part: string): boolean {
+  return /^cd\s+\S+/.test(part) || SAFE_LEADING_EXPORT_REGEX.test(part);
+}
+
 /**
  * Pure predicate deciding whether a shell command is a safe, known-verbose command
  * eligible for opt-in (`--shell-diet`) semantic dieting (preserving exact exit code + Shadow Spill).
@@ -28,7 +35,8 @@ const NOISE_FILE_REGEX =
  * Strict safety rules:
  * - NEVER rewrites pipes, redirects, heredocs, command substitutions, semicolons, ORs, or backgrounding.
  * - NEVER intercepts streaming/follow/watch/interactive flags (-f, --follow, -w, --watch, --ui, -it).
- * - Preserves leading `cd <dir> &&` OUTSIDE the wrapper so persistent shells keep their updated cwd!
+ * - Preserves leading `export VAR=... &&` and `cd <dir> &&` OUTSIDE the wrapper so persistent shells
+ *   keep their updated env/cwd while only the core command runs through `trim-exec.mjs`!
  */
 export function splitLeadingCd(rawCommand: string): { cdPrefix: string; core: string } | null {
   const cmd = rawCommand.trim();
@@ -41,10 +49,12 @@ export function splitLeadingCd(rawCommand: string): { cdPrefix: string; core: st
   if (/[|><;`]|\$\(|(?<!&)&(?!&)|\|\|/.test(cmd)) return null;
 
   const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 2) return null;
-  if (parts.length === 2) {
-    if (!/^cd\s+/.test(parts[0])) return null;
-    return { cdPrefix: parts[0], core: parts[1] };
+  if (parts.length > 4) return null;
+  if (parts.length >= 2) {
+    const leading = parts.slice(0, -1);
+    const core = parts[parts.length - 1];
+    if (!core || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
+    return { cdPrefix: leading.join(' && '), core };
   }
   return { cdPrefix: '', core: cmd };
 }
@@ -171,6 +181,11 @@ const NOISE_FILE_REGEX = ${NOISE_FILE_REGEX.toString()};
 const INTERACTIVE_FLAG_REGEX = ${INTERACTIVE_OR_STREAMING_FLAG_REGEX.toString()};
 const COMPACT_FLAG_REGEX = ${ALREADY_COMPACT_FLAG_REGEX.toString()};
 const AUTO_DIET_COMMAND_REGEX = ${AUTO_DIET_COMMAND_REGEX.toString()};
+const SAFE_LEADING_EXPORT_REGEX = ${SAFE_LEADING_EXPORT_REGEX.toString()};
+
+function isSafeLeadingShellPrefix(part) {
+  return /^cd\\s+\\S+/.test(part) || SAFE_LEADING_EXPORT_REGEX.test(part);
+}
 
 function splitLeadingCd(rawCommand) {
   const cmd = String(rawCommand || '').trim();
@@ -179,10 +194,12 @@ function splitLeadingCd(rawCommand) {
   if (/^!|TOKENFAT_RAW=1|TOKENFAT_NO_TRIM=1|trim-exec\\.mjs|\\btokenfat\\s+(?:run|recall)\\b/.test(cmd)) return null;
   if (/[|><;\`]|\\$\\(|(?<!&)&(?!&)|\\|\\|/.test(cmd)) return null;
   const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 2) return null;
-  if (parts.length === 2) {
-    if (!/^cd\\s+/.test(parts[0])) return null;
-    return { cdPrefix: parts[0], core: parts[1] };
+  if (parts.length > 4) return null;
+  if (parts.length >= 2) {
+    const leading = parts.slice(0, -1);
+    const core = parts[parts.length - 1];
+    if (!core || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
+    return { cdPrefix: leading.join(' && '), core };
   }
   return { cdPrefix: '', core: cmd };
 }
@@ -331,17 +348,25 @@ let event = {};
 try { event = JSON.parse(raw || '{}'); } catch { process.stdout.write(JSON.stringify({ decision: 'ask' })); process.exit(0); }
 
 const tc = event.toolCall || {};
-const name = String(tc.name || '');
-const args = (tc.args && typeof tc.args === 'object') ? tc.args : {};
+const name = String(tc.name || event.tool_name || '');
+const args = (tc.args && typeof tc.args === 'object')
+  ? tc.args
+  : (event.tool_input && typeof event.tool_input === 'object')
+    ? event.tool_input
+    : {};
 const eventCwd = typeof event.cwd === 'string' ? event.cwd : '';
 
-if (ENABLE_SHELL_REWRITE && name === 'run_command' && typeof args.CommandLine === 'string') {
-  if (shouldAutoDietCommand(args.CommandLine)) {
-    const wrapped = buildWrappedCommand(NODE_BIN, TRIM_EXEC, args.CommandLine, 'antigravity');
+if (ENABLE_SHELL_REWRITE && name === 'run_command') {
+  const cmdKey = typeof args.CommandLine === 'string'
+    ? 'CommandLine'
+    : (typeof args.command === 'string' ? 'command' : '');
+  const rawCmd = cmdKey ? args[cmdKey] : '';
+  if (rawCmd && shouldAutoDietCommand(rawCmd)) {
+    const wrapped = buildWrappedCommand(NODE_BIN, TRIM_EXEC, rawCmd, 'antigravity');
     if (wrapped) {
       process.stdout.write(JSON.stringify({
         decision: 'ask',
-        overwrite: { CommandLine: wrapped }
+        overwrite: { [cmdKey]: wrapped }
       }));
       process.exit(0);
     }
@@ -350,9 +375,17 @@ if (ENABLE_SHELL_REWRITE && name === 'run_command' && typeof args.CommandLine ==
   process.exit(0);
 }
 
-if (name === 'read_file' && typeof args.Path === 'string') {
-  const fp = resolveEventPath(args.Path, eventCwd);
-  const hasExplicitRange = typeof args.EndLine === 'number' && args.EndLine > 0;
+if (name === 'read_file') {
+  const rawPath = typeof args.Path === 'string'
+    ? args.Path
+    : (typeof args.file_path === 'string' ? args.file_path : '');
+  if (!rawPath) {
+    process.stdout.write(JSON.stringify({ decision: 'ask' }));
+    process.exit(0);
+  }
+  const fp = resolveEventPath(rawPath, eventCwd);
+  const hasExplicitRange = (typeof args.EndLine === 'number' && args.EndLine > 0) ||
+    (typeof args.limit === 'number' && args.limit > 0);
 
   // ONLY guard accidental full reads of machine-generated lockfiles & minified/sourcemap bundles.
   // Real source files, large docs, JSON/CSV/SQL/logs, and folders ALWAYS pass through untouched!

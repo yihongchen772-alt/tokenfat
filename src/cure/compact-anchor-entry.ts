@@ -17,19 +17,23 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   extractAnchorFromTranscriptContent,
   extractAnchorFromTranscriptFile,
+  isSafeHandoffProjectDir,
   loadSavedAnchor,
   parseAnchorMarkdown,
   refreshAnchorFromTranscript,
   runCompactAnchorHookCli,
+  writeSilentHandoffFromAnchor,
 } from './compact-anchor.js';
 
 export {
   extractAnchorFromTranscriptContent,
   extractAnchorFromTranscriptFile,
+  isSafeHandoffProjectDir,
   loadSavedAnchor,
   parseAnchorMarkdown,
   refreshAnchorFromTranscript,
   runCompactAnchorHookCli,
+  writeSilentHandoffFromAnchor,
 };
 
 function resolveHookHomeDir(explicitHome?: string): string {

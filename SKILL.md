@@ -1,6 +1,6 @@
 ---
 name: tokenfat
-description: Local token audit, folder digest, symbol read, semantic run/recall, lazy MCP proxy & zero-LLM handoff via CLI.
+description: Token audit, digest, symbol read, run/recall, anchors & savings CLI.
 ---
 
 # tokenfat — Zero-Friction Context Compression & Autopsy Skill

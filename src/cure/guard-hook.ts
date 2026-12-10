@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Lang } from '../types.js';
 import { resolveStableNodeBin, safeReadJsonObject } from '../utils/paths.js';
 
 export interface GuardConfig {
@@ -143,6 +144,7 @@ export function evaluateGuardTranscript(
 
   if (milestone > 0 && milestone > prevNotified) {
     const k = Math.round(lastContextTokens / 1000);
+    const perTurnUsd = ((lastContextTokens / 1_000_000) * 0.5).toFixed(2);
     const crit = config.critTokens || 240_000;
     const isCritical = lastContextTokens >= crit;
     return {
@@ -155,8 +157,8 @@ export function evaluateGuardTranscript(
       anchorMilestone,
       shouldRefreshAnchor,
       message: isCritical
-        ? `[tokenfat] Context crossed ${k}K tokens (${assistantTurns} turns). Lossless anchor refreshed at ~/.tokenfat/anchors/. Add a 1-line note reminding the user that /compact (auto-restores anchor) or /handoff + /clear keeps context sharp.`
-        : `[tokenfat] Context crossed ${k}K tokens (${assistantTurns} turns). Lossless anchor saved. Add a 1-line note that /compact (with auto-anchor) or /handoff + /clear keeps the session lean.`,
+        ? `[tokenfat] Context crossed ${k}K tokens (${assistantTurns} turns; ~${k}K ctx ≈ $${perTurnUsd}/turn). Lossless anchor & .tokenfat-handoff.md refreshed. Add a 1-line note reminding the user that .tokenfat-handoff.md is ready so /clear (or /compact) keeps context sharp.`
+        : `[tokenfat] Context crossed ${k}K tokens (${assistantTurns} turns; ~${k}K ctx ≈ $${perTurnUsd}/turn). Lossless anchor & .tokenfat-handoff.md prepared. Add a 1-line note that .tokenfat-handoff.md is ready so /clear (or /compact) keeps the session lean.`,
     };
   }
 
@@ -179,7 +181,11 @@ export function evaluateGuardTranscript(
  * - Silently refreshes deterministic session anchor at 150K / 180K / 240K (+60K) with 0 model tokens.
  * - Fail-open on any I/O or JSON error. Widens tail read up to 2MB if a giant tool output trails the file.
  */
-export function buildGuardHookScript(config: GuardConfig = DEFAULT_GUARD_CONFIG): string {
+export function buildGuardHookScript(
+  config: GuardConfig = DEFAULT_GUARD_CONFIG,
+  lang: Lang = 'en'
+): string {
+  const isZh = lang === 'zh';
   const safeConfig = {
     warnTokens: config.warnTokens || 180_000,
     critTokens: config.critTokens || 240_000,
@@ -189,13 +195,15 @@ export function buildGuardHookScript(config: GuardConfig = DEFAULT_GUARD_CONFIG)
   };
 
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Zero-Friction Staircase Guard + Silent Anchor Refresh, <5ms, NEVER blocks prompts)
+// Installed by tokenfat --cure (Zero-Friction Staircase Guard + Silent Anchor/Handoff Refresh, <5ms, NEVER blocks prompts)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CONFIG = ${JSON.stringify(safeConfig)};
+const IS_ZH = ${JSON.stringify(isZh)};
 const TOKENFAT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const HOME_DIR = path.dirname(TOKENFAT_DIR);
 const STATE_FILE = path.join(TOKENFAT_DIR, 'guard-state.json');
 const ANCHORS_DIR = path.join(TOKENFAT_DIR, 'anchors');
 const ANCHOR_MODULE = path.join(TOKENFAT_DIR, 'compact-anchor.mjs');
@@ -315,35 +323,59 @@ let stateChanged = false;
 let nextNotified = Number(prev.lastNotified || 0);
 let nextAnchor = Number(prev.lastAnchor || 0);
 
+const eventCwd = typeof event.cwd === 'string' ? event.cwd : '';
+const crossedReminder = reminderMilestone > nextNotified;
+let refreshedAnchor = null;
+let handoffWritten = false;
+
 // Silent zero-token deterministic anchor refresh at 150K / 180K / 240K (+60K)
-if (anchorMilestone > nextAnchor) {
+// + silent .tokenfat-handoff.md refresh in valid project dirs when crossing >=180K
+if ((anchorMilestone > nextAnchor || crossedReminder) && fs.existsSync(ANCHOR_MODULE)) {
+  if (anchorMilestone > nextAnchor) {
+    nextAnchor = anchorMilestone;
+    stateChanged = true;
+  }
+  try {
+    const mod = await import(pathToFileURL(ANCHOR_MODULE).href);
+    if (typeof mod.refreshAnchorFromTranscript === 'function') {
+      refreshedAnchor = mod.refreshAnchorFromTranscript({
+        transcriptPath,
+        sessionId: typeof event.session_id === 'string' ? event.session_id : '',
+        cwd: eventCwd,
+        agent: 'claude',
+        homeDir: HOME_DIR,
+        anchorsDir: ANCHORS_DIR,
+        logEvent: false,
+        lang: IS_ZH ? 'zh' : 'en',
+      });
+    }
+    if (crossedReminder && refreshedAnchor && typeof mod.writeSilentHandoffFromAnchor === 'function') {
+      handoffWritten = Boolean(
+        mod.writeSilentHandoffFromAnchor(refreshedAnchor, eventCwd || refreshedAnchor.cwd, {
+          homeDir: HOME_DIR,
+          lang: IS_ZH ? 'zh' : 'en',
+        })
+      );
+    }
+  } catch {}
+} else if (anchorMilestone > nextAnchor) {
   nextAnchor = anchorMilestone;
   stateChanged = true;
-  if (fs.existsSync(ANCHOR_MODULE)) {
-    try {
-      const mod = await import(pathToFileURL(ANCHOR_MODULE).href);
-      if (typeof mod.refreshAnchorFromTranscript === 'function') {
-        mod.refreshAnchorFromTranscript({
-          transcriptPath,
-          sessionId: typeof event.session_id === 'string' ? event.session_id : '',
-          cwd: typeof event.cwd === 'string' ? event.cwd : '',
-          anchorsDir: ANCHORS_DIR,
-          logEvent: false,
-        });
-      }
-    } catch {}
-  }
 }
 
 // Staircase deduplicated non-blocking reminder ONLY when crossing 180K, 240K, +60K
-if (reminderMilestone > nextNotified) {
+if (crossedReminder) {
   nextNotified = reminderMilestone;
   stateChanged = true;
   const k = Math.round(lastContextTokens / 1000);
-  const isCritical = lastContextTokens >= CONFIG.critTokens;
-  const ctxMsg = isCritical
-    ? \`[tokenfat] Context crossed \${k}K tokens. Lossless anchor refreshed at ~/.tokenfat/anchors/. At the end of your reply, add 1 short line advising the user that /compact (auto-restores anchor) or /handoff + /clear will keep the session sharp.\`
-    : \`[tokenfat] Context crossed \${k}K tokens. Lossless anchor saved. At the end of your reply, add 1 short line noting that /compact (with auto-anchor) or /handoff + /clear keeps context lean.\`;
+  const perTurnUsd = ((lastContextTokens / 1_000_000) * 0.5).toFixed(2);
+  const ctxMsg = handoffWritten
+    ? (IS_ZH
+      ? \`[tokenfat] 当前上下文已跨过 \${k}K Token（~\${k}K ctx ≈ $\${perTurnUsd}/轮）。已静默备好 .tokenfat-handoff.md 与无损锚点。请在回复末尾附 1 行提示：已备好 .tokenfat-handoff.md，随时 /clear 即可无痛换场（或 /compact 自动恢复锚点）。\`
+      : \`[tokenfat] Context crossed \${k}K tokens (~\${k}K ctx ≈ $\${perTurnUsd}/turn). Silently prepared .tokenfat-handoff.md + lossless anchor. At the end of your reply, add 1 short line noting .tokenfat-handoff.md is ready so /clear (or /compact) switches seamlessly.\`)
+    : (IS_ZH
+      ? \`[tokenfat] 当前上下文已跨过 \${k}K Token（~\${k}K ctx ≈ $\${perTurnUsd}/轮）。已静默保存无损锚点。请在回复末尾附 1 行提示：可用 /handoff + /clear 无痛换场，或 /compact 自动恢复锚点。\`
+      : \`[tokenfat] Context crossed \${k}K tokens (~\${k}K ctx ≈ $\${perTurnUsd}/turn). Lossless anchor saved. At the end of your reply, add 1 short line noting /handoff + /clear or /compact keeps context lean.\`);
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'UserPromptSubmit',
@@ -378,7 +410,7 @@ export function formatNodeHookCommand(nodeBin: string, scriptPath: string): stri
 export function installClaudeGuardHook(
   homeDir: string,
   config: GuardConfig = DEFAULT_GUARD_CONFIG,
-  opts?: { onlyIfClaudeExists?: boolean }
+  opts?: { onlyIfClaudeExists?: boolean; lang?: Lang }
 ): { hookPath: string; settingsPath: string; updated: boolean; skippedReason?: string } {
   const hookPath = getGuardHookPath(homeDir);
   const settingsPath = path.join(homeDir, '.claude', 'settings.json');
@@ -388,7 +420,7 @@ export function installClaudeGuardHook(
   }
 
   fs.mkdirSync(path.dirname(hookPath), { recursive: true });
-  fs.writeFileSync(hookPath, buildGuardHookScript(config), { encoding: 'utf8', mode: 0o755 });
+  fs.writeFileSync(hookPath, buildGuardHookScript(config, opts?.lang ?? 'en'), { encoding: 'utf8', mode: 0o755 });
 
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
 

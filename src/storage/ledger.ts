@@ -1379,6 +1379,15 @@ function bucketOverlapFraction(bucket: ArchivedAggregateBucket, sinceMs: number)
   return Math.max(0, Math.min(1, (bucket.maxTs - sinceMs) / span));
 }
 
+function isShellTrimEventKind(kind: string): boolean {
+  return (
+    kind === 'shell-trim' ||
+    kind === 'command-compress' ||
+    kind === 'shell-diet' ||
+    kind === 'run'
+  );
+}
+
 /**
  * Reads combined active + archived savings since `sinceMs` (0 = all time),
  * priced accurately using `src/pricing.ts` (replacing legacy hardcoded ×8 / $3.75).
@@ -1411,7 +1420,7 @@ export function readLedgerSavingsSince(
     const evCount = Math.round(b.totalEvents * frac);
     const savingCount = Math.round(b.savingEvents * frac);
     if (b.kind === 'noise-file-block') lockfilesBlocked += evCount;
-    else if (b.kind === 'shell-trim') shellTrims += evCount;
+    else if (isShellTrimEventKind(b.kind)) shellTrims += evCount;
     else if (b.kind === 'compact-anchor') anchorsSaved += evCount;
     else if (b.kind === 'compact-anchor-restore') anchorsRestored += evCount;
 
@@ -1435,7 +1444,7 @@ export function readLedgerSavingsSince(
   const activeEvents = readActiveGainEvents(homeDir, sinceMs);
   for (const ev of activeEvents) {
     if (ev.kind === 'noise-file-block') lockfilesBlocked++;
-    else if (ev.kind === 'shell-trim') shellTrims++;
+    else if (isShellTrimEventKind(ev.kind)) shellTrims++;
     else if (ev.kind === 'compact-anchor') anchorsSaved++;
     else if (ev.kind === 'compact-anchor-restore') anchorsRestored++;
 

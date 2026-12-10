@@ -85,12 +85,29 @@ describe('M5 — Tier-0 Multi-Language Lexer/State-Machine Digest + Symbol Direc
     }
 
     const guardByName = new Map(guardEntry.symbols.map((s) => [s.name, s]));
-    expect(guardByName.get('GuardConfig')).toMatchObject({ line: 5, endLine: 15, kind: 'interface', exported: true });
-    expect(guardByName.get('DEFAULT_GUARD_CONFIG')).toMatchObject({ line: 17, endLine: 25, kind: 'const', exported: true });
-    expect(guardByName.get('evaluateGuardTranscript')).toMatchObject({ line: 75, endLine: 173, kind: 'fn', exported: true });
-    expect(guardByName.get('buildGuardHookScript')).toMatchObject({ line: 182, endLine: 362, kind: 'fn', exported: true });
-    expect(guardByName.get('installClaudeGuardHook')).toMatchObject({ line: 378, endLine: 432, kind: 'fn', exported: true });
-    expect(guardByName.get('uninstallClaudeGuardHook')).toMatchObject({ line: 434, endLine: 474, kind: 'fn', exported: true });
+    // Derive expected declaration lines from the live source so edits to guard-hook.ts never break this test.
+    const guardLines = fs.readFileSync(guardPath, 'utf8').split('\n');
+    const declLine = (re: RegExp) => guardLines.findIndex((l) => re.test(l)) + 1;
+    const expectedDecls: Array<[string, RegExp, string]> = [
+      ['GuardConfig', /^export interface GuardConfig\b/, 'interface'],
+      ['DEFAULT_GUARD_CONFIG', /^export const DEFAULT_GUARD_CONFIG\b/, 'const'],
+      ['evaluateGuardTranscript', /^export function evaluateGuardTranscript\b/, 'fn'],
+      ['buildGuardHookScript', /^export function buildGuardHookScript\b/, 'fn'],
+      ['installClaudeGuardHook', /^export function installClaudeGuardHook\b/, 'fn'],
+      ['uninstallClaudeGuardHook', /^export function uninstallClaudeGuardHook\b/, 'fn'],
+    ];
+    let prevEnd = 0;
+    for (const [name, re, kind] of expectedDecls) {
+      const line = declLine(re);
+      expect(line).toBeGreaterThan(0);
+      const sym = guardByName.get(name);
+      expect(sym).toMatchObject({ line, kind, exported: true });
+      // endLine must land on the declaration's closing brace and spans must not overlap
+      expect(sym!.endLine).toBeGreaterThan(line);
+      expect(guardLines[sym!.endLine - 1]).toMatch(/^\}/);
+      expect(line).toBeGreaterThan(prevEnd);
+      prevEnd = sym!.endLine;
+    }
   });
 
   it('2. Multi-language Tier-0 lexer & state machine handles TS/JS, Python, Go, Rust, Java, and C++ with multiline signatures, decorators, strings/comments, and full class spans', () => {
