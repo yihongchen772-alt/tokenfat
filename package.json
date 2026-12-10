@@ -1,6 +1,6 @@
 {
   "name": "tokenfat",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Zero-friction context compression for AI coding agents: 20+ shell compressors, symbol-level code digest/read, lazy MCP proxy, lossless compaction anchors, zero-LLM handoff & verified net token savings for Claude Code, Antigravity, Codex, Gemini CLI, OpenCode & Cursor.",
   "keywords": [
     "claude-code",
