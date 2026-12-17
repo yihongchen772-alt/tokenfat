@@ -272,6 +272,7 @@ export {
 } from './history.js';
 export {
   shouldAutoDietCommand,
+  isAlreadyCompactDietCommand,
   splitLeadingCd,
   isNoiseLockOrBundleFile,
   resolveBundledTrimExecPath,

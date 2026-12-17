@@ -17,30 +17,12 @@ import {
   walkFiles,
 } from '../utils/paths.js';
 import { parseJsonMcpServerEntry, parseJsonObjectLenient } from '../utils/mcp-config.js';
+import { unwrapPossiblyJsonString } from '../utils/json-string.js';
 
 export interface AntigravityStaticContribution {
   items: StaticConfigItem[];
   mcpServers: ConfiguredMcpServer[];
   skills: Array<{ agent: 'antigravity'; name: string; sourcePath: string; estimatedTokens: number }>;
-}
-
-/**
- * Antigravity transcripts sometimes store string tool arguments JSON-stringified a second time
- * (e.g. `args.Path === '"/Users/alice/repo/file.ts"'`). Unwrap cleanly when valid JSON string.
- */
-function unwrapPossiblyJsonString(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === 'string' && parsed.trim()) return parsed.trim();
-    } catch {
-      // Keep original if not valid JSON
-    }
-  }
-  return trimmed;
 }
 
 /**

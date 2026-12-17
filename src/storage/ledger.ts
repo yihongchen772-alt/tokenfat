@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { AgentId, AuditReport, FatGrade, NormalizedSession } from '../types.js';
 import { getModelPricing } from '../pricing.js';
 import { estimateTokens } from '../utils/tokens.js';
+import { isManagedAntigravityRuleText } from '../cure/hygiene-rules.js';
+import { isSelfTrimmedCommand } from '../utils/shell-trim.js';
 import {
   getAntigravityConfigDir,
   getClaudeDesktopConfigPath,
@@ -1058,17 +1060,24 @@ export interface SelfOverheadEstimate {
   byClient: ClientSelfOverhead[];
 }
 
-function measureHygieneBlockTokens(filePath: string): number {
+/** Claude Code hides HTML comments in CLAUDE.md from the model, so markers cost nothing there. */
+const stripHtmlComments = (text: string): string => text.replace(/<!--[\s\S]*?-->\n?/g, '');
+
+function measureHygieneBlockTokens(filePath: string, opts?: { htmlCommentsHidden?: boolean }): number {
   if (!fs.existsSync(filePath)) return 0;
   try {
     const text = fs.readFileSync(filePath, 'utf8');
+    const visible = (t: string) => estimateTokens(opts?.htmlCommentsHidden ? stripHtmlComments(t) : t);
     const s = text.indexOf(HYGIENE_START_MARKER);
     const e = text.indexOf(HYGIENE_END_MARKER);
     if (s !== -1 && e !== -1 && e > s) {
-      return estimateTokens(text.slice(s, e + HYGIENE_END_MARKER.length));
+      return visible(text.slice(s, e + HYGIENE_END_MARKER.length));
+    }
+    if (path.basename(filePath) === 'tokenfat-hygiene.md' && isManagedAntigravityRuleText(text)) {
+      return visible(text);
     }
     if (text.includes('<!-- installed by tokenfat -->')) {
-      return estimateTokens(text);
+      return visible(text);
     }
     return 0;
   } catch {
@@ -1076,12 +1085,15 @@ function measureHygieneBlockTokens(filePath: string): number {
   }
 }
 
-function measureSkillFrontmatterTokens(skillMdPath: string): number {
+function measureSkillFrontmatterTokens(skillMdPath: string, opts?: { managedOnly?: boolean }): number {
   if (!fs.existsSync(skillMdPath)) return 0;
   try {
     const text = fs.readFileSync(skillMdPath, 'utf8');
+    if (opts?.managedOnly && !text.includes('installed by tokenfat')) return 0;
     const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
     if (fm) {
+      // User-invoked only: the description never enters the model's per-turn listing.
+      if (/^disable-model-invocation:\s*true\s*$/m.test(fm[1])) return 0;
       return estimateTokens(fm[1]);
     }
     return Math.min(120, estimateTokens(text));
@@ -1255,14 +1267,19 @@ export function estimateSelfOverhead(homeDir: string): SelfOverheadEstimate {
     client: AgentId | 'claude-desktop';
     hygienePaths: string[];
     skillPaths: string[];
+    htmlCommentsHidden?: boolean;
+    managedCommandPaths?: string[];
   }> = [
     {
       client: 'claude',
       hygienePaths: [path.join(homeDir, '.claude', 'CLAUDE.md')],
+      htmlCommentsHidden: true,
       skillPaths: [
         path.join(homeDir, '.claude', 'skills', 'tokenfat', 'SKILL.md'),
         path.join(homeDir, '.claude', 'skills', 'handoff', 'SKILL.md'),
       ],
+      // Legacy commands are listed like skills (unless disable-model-invocation is set)
+      managedCommandPaths: [path.join(homeDir, '.claude', 'commands', 'handoff.md')],
     },
     {
       client: 'antigravity',
@@ -1300,11 +1317,14 @@ export function estimateSelfOverhead(homeDir: string): SelfOverheadEstimate {
   for (const spec of clientSpecs) {
     let hygieneTokens = 0;
     for (const hp of spec.hygienePaths) {
-      hygieneTokens += measureHygieneBlockTokens(hp);
+      hygieneTokens += measureHygieneBlockTokens(hp, { htmlCommentsHidden: spec.htmlCommentsHidden });
     }
     let skillTokens = 0;
     for (const sp of spec.skillPaths) {
       skillTokens += measureSkillFrontmatterTokens(sp);
+    }
+    for (const cp of spec.managedCommandPaths ?? []) {
+      skillTokens += measureSkillFrontmatterTokens(cp, { managedOnly: true });
     }
     const mcpEntry = mcpByClient.get(spec.client);
     let mcpTokens = 0;
@@ -1548,6 +1568,8 @@ export interface NetGainReport {
   netDirectSavedTokens: number;
   isNetNegative: boolean;
   remediationHint?: { en: string; zh: string };
+  /** Shell commands in the window, and how many the agent already trimmed itself (`| tail`...). Never counted as savings. */
+  shellActivity?: { shellCommands: number; agentTrimmed: number };
   compoundingAssumptions: CompoundingAssumptions;
   byKind: GainCategoryBreakdown[];
   byCompressor: GainCategoryBreakdown[];
@@ -1865,6 +1887,18 @@ export function computeNetGainReport(homeDir: string, opts: NetGainOptions = {})
     }
   }
 
+  let shellCommands = 0;
+  let agentTrimmed = 0;
+  for (const s of forensicSessions) {
+    for (const turn of s.turns) {
+      for (const call of turn.toolCalls) {
+        if (!call.command) continue;
+        shellCommands++;
+        if (isSelfTrimmedCommand(call.command)) agentTrimmed++;
+      }
+    }
+  }
+
   const netSavedTokens = grossSavedTokens - selfOverheadTokens;
   const netSavedUsd = grossSavedUsd - selfOverheadUsd;
   const netDirectSavedTokens = directSavedTokens - selfOverheadTokens;
@@ -1937,6 +1971,7 @@ export function computeNetGainReport(homeDir: string, opts: NetGainOptions = {})
     netDirectSavedTokens,
     isNetNegative,
     remediationHint,
+    shellActivity: shellCommands > 0 ? { shellCommands, agentTrimmed } : undefined,
     compoundingAssumptions: {
       defaultRemainingTurns,
       effectiveAvgRemainingTurns,

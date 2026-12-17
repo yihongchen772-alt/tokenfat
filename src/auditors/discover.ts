@@ -1,6 +1,7 @@
 import type { NormalizedSession } from '../types.js';
 import { detectCompressor } from '../diet/compressors/index.js';
-import { shouldAutoDietCommand, splitLeadingCd } from '../cure/tool-diet-hook.js';
+import { isSelfTrimmedCommand } from '../utils/shell-trim.js';
+import { isAlreadyCompactDietCommand, shouldAutoDietCommand, splitLeadingCd } from '../cure/tool-diet-hook.js';
 
 /**
  * `tokenfat discover`: scans real session history for shell commands whose raw output
@@ -16,7 +17,9 @@ export type DiscoverStatus =
   /** Not on the auto-diet whitelist (unknown tool, or a shape the hook never rewrites). */
   | 'uncovered'
   /** Deliberate content reads (cat/sed/grep/ls...): the output IS the point, never compressed. */
-  | 'content-read';
+  | 'content-read'
+  /** Whitelisted tool already run with compact flags (`git status -s`, `git log --oneline`): nothing to win. */
+  | 'compact';
 
 export interface DiscoverRow {
   signature: string;
@@ -38,6 +41,7 @@ export interface DiscoverReport {
   genericOnlyTokens: number;
   uncoveredTokens: number;
   contentReadTokens: number;
+  compactTokens: number;
 }
 
 /** Wrapper prefixes that don't identify the real tool (`npx vitest` -> `vitest`). */
@@ -51,7 +55,8 @@ const VERB_TOOLS = new Set([
 ]);
 
 /** Normalizes a command into a short, groupable signature such as `git status` or `vitest`. */
-const LEADING_SETUP_RE = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)|export\s+[^&;|\n]+|source\s+\S+|\.\s+\S+|set\s+-[a-z]+)\s*(?:&&|;|\n)\s*/;
+const LEADING_SETUP_RE =
+  /^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*cd\s+(?:"[^"]*"|'[^']*'|\S+)|export\s+[^&;|\n]+|source\s+\S+|\.\s+\S+|set\s+-[a-z]+)\s*(?:&&|;|\n)\s*/;
 
 /** First words that mean a multi-line inline script rather than one tool. */
 const SCRIPT_START_RE = /^(?:for|while|if|until|case|function|const|let|var|import|def|\\|\{|\()$/;
@@ -83,7 +88,12 @@ export function commandSignature(raw: string): string {
   if (tool === 'python' || tool === 'python3') {
     const mIdx = words.indexOf('-m');
     if (mIdx >= 0 && words[mIdx + 1]) return `python -m ${words[mIdx + 1]}`;
+    // `python -c '...'` / `python - <<EOF`: a one-off inline script, not a tool worth a compressor
+    if (words[1] === '-c' || words[1] === '-') return 'python -c';
     return 'python';
+  }
+  if (tool === 'node' && words.slice(1).some((w) => w === '-e' || w === '--eval' || w === '-p' || w === '-')) {
+    return 'node -e';
   }
   if ((tool === 'uv' || tool === 'poetry') && words[1] === 'run' && words[2]) {
     tool = words[2];
@@ -100,10 +110,6 @@ function isAlreadyCompressed(cmd: string): boolean {
   return /trim-exec\.mjs|\btokenfat\s+run\b/.test(cmd);
 }
 
-/** Output the user (or agent) already trimmed by hand: `| tail -n 60`, `| head`, `| grep`, `-q`... */
-function isSelfTrimmed(cmd: string): boolean {
-  return /\|\s*(?:tail|head|grep|rg|wc|cut|sort|uniq|jq|sed|awk)\b|>\s*\/dev\/null/.test(cmd);
-}
 
 export function discoverMissedSavings(
   sessions: NormalizedSession[],
@@ -126,7 +132,7 @@ export function discoverMissedSavings(
           alreadyCompressed++;
           continue;
         }
-        if (isSelfTrimmed(cmd)) {
+        if (isSelfTrimmedCommand(cmd)) {
           selfTrimmed++;
           continue;
         }
@@ -138,6 +144,8 @@ export function discoverMissedSavings(
         let compressor = '-';
         if (CONTENT_READ_TOOLS.has(signature.split(' ')[0])) {
           status = 'content-read';
+        } else if (isAlreadyCompactDietCommand(cmd)) {
+          status = 'compact';
         } else if (shouldAutoDietCommand(cmd)) {
           const core = splitLeadingCd(cmd)?.core ?? cmd;
           compressor = detectCompressor(core, call.preview ?? '');
@@ -168,12 +176,13 @@ export function discoverMissedSavings(
     alreadyCompressed,
     selfTrimmed,
     rows: all
-      .filter((r) => r.status !== 'content-read')
+      .filter((r) => r.status !== 'content-read' && r.status !== 'compact')
       .sort((a, b) => b.rawTokens - a.rawTokens)
       .slice(0, limit),
     missedTokens: sum('missed'),
     genericOnlyTokens: sum('generic-only'),
     uncoveredTokens: sum('uncovered'),
     contentReadTokens: sum('content-read'),
+    compactTokens: sum('compact'),
   };
 }

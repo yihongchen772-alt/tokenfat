@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { redactInlineSecrets } from '../utils/redact.js';
+import { unwrapPossiblyJsonString as unwrapJsonStringArg } from '../utils/json-string.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -403,18 +404,7 @@ function extractPatchFiles(patchText: string): string[] {
 }
 
 function unwrapPossiblyJsonString(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (typeof parsed === 'string') return parsed.trim();
-    } catch {
-      // Keep original string when not valid JSON
-    }
-  }
-  return trimmed;
+  return unwrapJsonStringArg(raw) ?? '';
 }
 
 export interface AnalyzedShellCommand {

@@ -8,7 +8,12 @@ import {
   resolveStableNodeBin,
   safeReadJsonObject,
 } from '../utils/paths.js';
-import { injectHygieneIntoFile, removeHygieneFromFile } from './hygiene-rules.js';
+import {
+  ANTIGRAVITY_HYGIENE_RULE_MD,
+  injectHygieneIntoFile,
+  isManagedAntigravityRuleText,
+  removeHygieneFromFile,
+} from './hygiene-rules.js';
 import { DEFAULT_GUARD_CONFIG, formatNodeHookCommand, type GuardConfig } from './guard-hook.js';
 import { LEGACY_TOOL_DEFINITIONS } from '../mcp/server.js';
 import { estimateTokens } from '../utils/tokens.js';
@@ -166,10 +171,7 @@ Then tell the user in 2 lines:
 `;
 }
 
-export const ANTIGRAVITY_HYGIENE_RULE_MD = `<!-- installed by tokenfat -->
-- Large path: \`npx tokenfat --digest <p>\`
-- Logs: \`| tail -n 60\`; skip lock/\`*.min.*\`/\`*.map\`
-`;
+export { ANTIGRAVITY_HYGIENE_RULE_MD };
 
 /**
  * Generates Antigravity's native PreInvocation Hook (~/.tokenfat/agy-guard-hook.mjs).
@@ -738,7 +740,11 @@ function unlinkIfManaged(filePath: string): boolean {
   if (!fs.existsSync(filePath)) return false;
   try {
     const text = fs.readFileSync(filePath, 'utf8');
-    if (text.includes('installed by tokenfat')) {
+    const managed =
+      path.basename(filePath) === 'tokenfat-hygiene.md'
+        ? isManagedAntigravityRuleText(text)
+        : text.includes('installed by tokenfat');
+    if (managed) {
       fs.unlinkSync(filePath);
       // Clean up empty leaf skill/prompt dir left behind (e.g. skills/tokenfat/)
       try {

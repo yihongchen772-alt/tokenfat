@@ -702,8 +702,8 @@ async function handleDiscoverSubcommand(subArgs: string[], homeDir: string, defa
   const zh = lang === 'zh';
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
   const label: Record<DiscoverStatus, string> = zh
-    ? { missed: '有压缩器·漏压', 'generic-only': '仅通用兜底', uncovered: '未覆盖', 'content-read': '内容读取' }
-    : { missed: 'missed', 'generic-only': 'generic only', uncovered: 'uncovered', 'content-read': 'content read' };
+    ? { missed: '有压缩器·漏压', 'generic-only': '仅通用兜底', uncovered: '未覆盖', 'content-read': '内容读取', compact: '已紧凑' }
+    : { missed: 'missed', 'generic-only': 'generic only', uncovered: 'uncovered', 'content-read': 'content read', compact: 'compact' };
   const line = c.dim('─'.repeat(78));
   console.log('');
   console.log(
@@ -717,8 +717,8 @@ async function handleDiscoverSubcommand(subArgs: string[], homeDir: string, defa
   );
   console.log(
     zh
-      ? `  原样进上下文：漏压 ${c.yellow(k(report.missedTokens))} · 仅通用兜底 ${k(report.genericOnlyTokens)} · 未覆盖 ${k(report.uncoveredTokens)} tok（另有内容读取 ${k(report.contentReadTokens)}，不压）`
-      : `  Raw into context: missed ${c.yellow(k(report.missedTokens))} · generic-only ${k(report.genericOnlyTokens)} · uncovered ${k(report.uncoveredTokens)} tok (+${k(report.contentReadTokens)} content reads, never compressed)`
+      ? `  原样进上下文：漏压 ${c.yellow(k(report.missedTokens))} · 仅通用兜底 ${k(report.genericOnlyTokens)} · 未覆盖 ${k(report.uncoveredTokens)} tok（另有内容读取 ${k(report.contentReadTokens)}、已用紧凑参数 ${k(report.compactTokens)}，都不压）`
+      : `  Raw into context: missed ${c.yellow(k(report.missedTokens))} · generic-only ${k(report.genericOnlyTokens)} · uncovered ${k(report.uncoveredTokens)} tok (+${k(report.contentReadTokens)} content reads, ${k(report.compactTokens)} already-compact flags; never compressed)`
   );
   console.log(line);
   if (report.rows.length === 0) {
@@ -734,8 +734,8 @@ async function handleDiscoverSubcommand(subArgs: string[], homeDir: string, defa
   console.log(
     c.dim(
       zh
-        ? '  漏压：已有压缩器但没生效（shell-diet 关闭，或 Claude Code 里该命令不在 allow 规则内）。\n  仅通用兜底 / 未覆盖：值得新增专用压缩器的候选。'
-        : '  missed: a compressor exists but did not run (shell diet off, or not in your Claude Code allow rules).\n  generic-only / uncovered: candidates for a dedicated compressor.'
+        ? '  漏压：已有压缩器但没生效（shell-diet 关闭，或 Claude Code 里该命令不在 allow 规则内）。\n  仅通用兜底 / 未覆盖：值得新增专用压缩器的候选；python -c / node -e / inline script 是 AI 临时写的脚本，输出即答案，不在此列。'
+        : '  missed: a compressor exists but did not run (shell diet off, or not in your Claude Code allow rules).\n  generic-only / uncovered: candidates for a dedicated compressor, except python -c / node -e / inline script\n  (one-off scripts the agent wrote: their output is the answer).'
     )
   );
 }

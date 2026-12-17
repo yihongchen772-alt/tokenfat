@@ -17,8 +17,11 @@ function buildHandoffRunCmd(cliPath?: string, lang?: Lang): string {
 
 export function buildClaudeHandoffCommandMd(cliPath?: string, lang?: Lang): string {
   const cmd = buildHandoffRunCmd(cliPath, lang);
+  // disable-model-invocation: `/handoff` still works when the user types it, but its description is
+  // no longer listed in Claude's context every turn (the tokenfat skill already covers handoff).
   return `---
 description: Zero-LLM <=35-line .tokenfat-handoff.md before /clear (installed by tokenfat)
+disable-model-invocation: true
 ---
 
 Prefer ZERO-LLM local generation first (milliseconds, $0 model tokens):

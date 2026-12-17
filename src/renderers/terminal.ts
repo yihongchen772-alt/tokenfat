@@ -572,6 +572,21 @@ export function renderGainReport(report: NetGainReport, lang: Lang): string {
       `${c.dim(`(${oh.tokensPerTurn}t/turn × ${oh.windowTurns} turns · hygiene ${oh.hygieneTokensPerTurn}t + skill ${oh.skillTokensPerTurn}t + `)}${mcpTag}${c.dim(')')}`
   );
 
+  if (report.shellActivity && report.shellActivity.shellCommands > 0) {
+    const { shellCommands, agentTrimmed } = report.shellActivity;
+    const pct = Math.round((agentTrimmed / shellCommands) * 100);
+    out.push(
+      `  ${c.bold(padDisplayEnd(t(lang, 'Agent Self-Trimmed:', 'AI 自行截断:'), 22))} ` +
+        `${c.dim(
+          t(
+            lang,
+            `${agentTrimmed.toLocaleString('en-US')} / ${shellCommands.toLocaleString('en-US')} shell cmds (${pct}%, | tail / | head / | grep…) · not counted as savings`,
+            `${agentTrimmed.toLocaleString('en-US')} / ${shellCommands.toLocaleString('en-US')} 条命令（${pct}%，| tail / | head / | grep…）· 不计入节省`
+          )
+        )}`
+    );
+  }
+
   out.push(
     `  ${c.dim(
       'ℹ ' + (lang === 'zh' ? report.compoundingAssumptions.noteZh : report.compoundingAssumptions.noteEn)

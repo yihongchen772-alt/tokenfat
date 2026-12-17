@@ -46,7 +46,8 @@ describe('M1 — Zero Startup Tax, 0 Default MCP & Single-Tool Router', () => {
     expect(HYGIENE_BLOCK).toContain('<!-- tokenfat:hygiene:end -->');
     expect(HYGIENE_BLOCK).toContain('npx tokenfat --digest');
     expect(HYGIENE_BLOCK).toContain('| tail -n 60');
-    expect(ANTIGRAVITY_HYGIENE_RULE_MD).toContain('<!-- installed by tokenfat -->');
+    // v0.7.2: the whole rule file is sent every turn, so it no longer carries the marker comment
+    expect(ANTIGRAVITY_HYGIENE_RULE_MD).not.toContain('installed by tokenfat');
     expect(ANTIGRAVITY_HYGIENE_RULE_MD).toContain('npx tokenfat --digest');
 
     // In-place upgrade of bloated v0.6.x hygiene block preserves user rules and cleanly uninstalls

@@ -9,6 +9,20 @@ export const HYGIENE_BLOCK = `${START_MARKER}
 - Logs: \`| tail -n 60\`; skip lock/\`*.min.*\`/\`*.map\`
 ${END_MARKER}`;
 
+/**
+ * Antigravity global rule body (`~/.gemini/config/rules/tokenfat-hygiene.md`). The whole file is sent
+ * every turn, so it carries no `<!-- installed by tokenfat -->` marker (8 tok/turn); tokenfat
+ * recognizes the file by its path plus this exact body instead.
+ */
+export const ANTIGRAVITY_HYGIENE_RULE_MD = `- Large path: \`npx tokenfat --digest <p>\`
+- Logs: \`| tail -n 60\`; skip lock/\`*.min.*\`/\`*.map\`
+`;
+
+/** True for a tokenfat-written Antigravity rule file: legacy (marker) or current (exact body). */
+export function isManagedAntigravityRuleText(text: string): boolean {
+  return text.includes('installed by tokenfat') || text.trim() === ANTIGRAVITY_HYGIENE_RULE_MD.trim();
+}
+
 export function injectHygieneIntoFile(filePath: string): 'created' | 'updated' | 'unchanged' {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (!fs.existsSync(filePath)) {

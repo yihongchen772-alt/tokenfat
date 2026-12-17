@@ -29,8 +29,23 @@ const NOISE_FILE_REGEX =
 const SAFE_LEADING_EXPORT_REGEX =
   /^export\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s&|;<>`]+)(?:\s+|$))+$/;
 
+/** `cd <dir>`, optionally behind inline env (`PATH="/x:$PATH" cd /repo`, an Antigravity habit), or `export A=b`. */
 function isSafeLeadingShellPrefix(part: string): boolean {
-  return /^cd\s+\S+/.test(part) || SAFE_LEADING_EXPORT_REGEX.test(part);
+  return /^cd\s+\S+/.test(part.replace(INLINE_ENV_PREFIX_REGEX, '')) || SAFE_LEADING_EXPORT_REGEX.test(part);
+}
+
+/** Every `"` / `'` in a segment is closed inside that same segment (so no split landed inside a quoted string). */
+function hasBalancedQuotes(part: string): boolean {
+  let quote = '';
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') i++;
+      else if (ch === quote) quote = '';
+    } else if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+  }
+  return quote === '';
 }
 
 /**
@@ -42,24 +57,32 @@ function isSafeLeadingShellPrefix(part: string): boolean {
  * - NEVER intercepts streaming/follow/watch/interactive flags (-f, --follow, -w, --watch, --ui, -it).
  * - Preserves leading `export VAR=... &&` and `cd <dir> &&` OUTSIDE the wrapper so persistent shells
  *   keep their updated env/cwd while only the core command runs through `trim-exec.mjs`!
+ * - Leading steps may also sit on their own lines (`export PATH=...⏎npm test`); the newline is kept
+ *   as-is (`joiner`), so a failing prefix line behaves exactly like it did before the rewrite.
  */
-export function splitLeadingCd(rawCommand: string): { cdPrefix: string; core: string } | null {
+export function splitLeadingCd(
+  rawCommand: string
+): { cdPrefix: string; core: string; joiner?: '\n' } | null {
   const cmd = rawCommand.trim();
   if (!cmd || cmd.length > 400) return null;
-  if (cmd.includes('\n') || cmd.includes('\r')) return null;
+  if (cmd.includes('\r') || /\\\n/.test(cmd)) return null;
   if (/^!|TOKENFAT_RAW=1|TOKENFAT_NO_TRIM=1|trim-exec\.mjs|\btokenfat\s+(?:run|recall)\b/.test(cmd)) {
     return null;
   }
   // Never touch pipes, redirects, heredocs, command substitutions, semicolons, ORs, or single-& backgrounding
   if (/[|><;`]|\$\(|(?<!&)&(?!&)|\|\|/.test(cmd)) return null;
 
-  const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 4) return null;
+  // Split on `&&` and newlines, remembering each separator so the rewrite keeps the original semantics.
+  const pieces = cmd.split(/[ \t]*(&&|\n)\s*/);
+  const parts = pieces.filter((_, i) => i % 2 === 0);
+  const seps = pieces.filter((_, i) => i % 2 === 1);
+  if (parts.length > 4 || parts.some((p) => !p)) return null;
   if (parts.length >= 2) {
     const leading = parts.slice(0, -1);
     const core = parts[parts.length - 1];
-    if (!core || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
-    return { cdPrefix: leading.join(' && '), core };
+    if (!parts.every(hasBalancedQuotes) || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
+    const cdPrefix = leading.map((p, i) => (i === 0 ? p : `${seps[i - 1] === '\n' ? '\n' : ' && '}${p}`)).join('');
+    return seps[seps.length - 1] === '\n' ? { cdPrefix, core, joiner: '\n' } : { cdPrefix, core };
   }
   return { cdPrefix: '', core: cmd };
 }
@@ -83,6 +106,21 @@ export function shouldAutoDietCommand(rawCommand: string): boolean {
   }
 
   return AUTO_DIET_COMMAND_REGEX.test(core);
+}
+
+/**
+ * A whitelisted tool that the hook leaves alone only because its flags already make the output
+ * compact (`git status -s`, `git log --oneline`, `git diff --stat`): nothing left to win there.
+ */
+export function isAlreadyCompactDietCommand(rawCommand: string): boolean {
+  const split = splitLeadingCd(rawCommand);
+  if (!split) return false;
+  const core = split.core.replace(INLINE_ENV_PREFIX_REGEX, '');
+  if (!AUTO_DIET_COMMAND_REGEX.test(core) || INTERACTIVE_OR_STREAMING_FLAG_REGEX.test(core)) return false;
+  return (
+    ALREADY_COMPACT_FLAG_REGEX.test(core) ||
+    (/^git\s+status\b/.test(core) && /(?:^|\s)-s(?:\s|$)/.test(core))
+  );
 }
 
 export function isNoiseLockOrBundleFile(filePath: string): boolean {
@@ -182,7 +220,8 @@ process.exit(exitCode);
 `;
 }
 
-function buildSharedMatcherInlineCode(): string {
+/** Exported for the TS <-> inline-hook parity test only. */
+export function buildSharedMatcherInlineCode(): string {
   return `
 const NOISE_FILE_REGEX = ${NOISE_FILE_REGEX.toString()};
 const INTERACTIVE_FLAG_REGEX = ${INTERACTIVE_OR_STREAMING_FLAG_REGEX.toString()};
@@ -192,22 +231,38 @@ const INLINE_ENV_PREFIX_REGEX = ${INLINE_ENV_PREFIX_REGEX.toString()};
 const SAFE_LEADING_EXPORT_REGEX = ${SAFE_LEADING_EXPORT_REGEX.toString()};
 
 function isSafeLeadingShellPrefix(part) {
-  return /^cd\\s+\\S+/.test(part) || SAFE_LEADING_EXPORT_REGEX.test(part);
+  return /^cd\\s+\\S+/.test(part.replace(INLINE_ENV_PREFIX_REGEX, '')) || SAFE_LEADING_EXPORT_REGEX.test(part);
+}
+
+function hasBalancedQuotes(part) {
+  let quote = '';
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i];
+    if (quote) {
+      if (ch === '\\\\' && quote === '"') i++;
+      else if (ch === quote) quote = '';
+    } else if (ch === '\\\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+  }
+  return quote === '';
 }
 
 function splitLeadingCd(rawCommand) {
   const cmd = String(rawCommand || '').trim();
   if (!cmd || cmd.length > 400) return null;
-  if (cmd.includes('\\n') || cmd.includes('\\r')) return null;
+  if (cmd.includes('\\r') || /\\\\\\n/.test(cmd)) return null;
   if (/^!|TOKENFAT_RAW=1|TOKENFAT_NO_TRIM=1|trim-exec\\.mjs|\\btokenfat\\s+(?:run|recall)\\b/.test(cmd)) return null;
   if (/[|><;\`]|\\$\\(|(?<!&)&(?!&)|\\|\\|/.test(cmd)) return null;
-  const parts = cmd.split('&&').map((s) => s.trim());
-  if (parts.length > 4) return null;
+  const pieces = cmd.split(/[ \\t]*(&&|\\n)\\s*/);
+  const parts = pieces.filter((_, i) => i % 2 === 0);
+  const seps = pieces.filter((_, i) => i % 2 === 1);
+  if (parts.length > 4 || parts.some((p) => !p)) return null;
   if (parts.length >= 2) {
     const leading = parts.slice(0, -1);
     const core = parts[parts.length - 1];
-    if (!core || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
-    return { cdPrefix: leading.join(' && '), core };
+    if (!parts.every(hasBalancedQuotes) || !leading.every((p) => isSafeLeadingShellPrefix(p))) return null;
+    const cdPrefix = leading.map((p, i) => (i === 0 ? p : (seps[i - 1] === '\\n' ? '\\n' : ' && ') + p)).join('');
+    return seps[seps.length - 1] === '\\n' ? { cdPrefix, core, joiner: '\\n' } : { cdPrefix, core };
   }
   return { cdPrefix: '', core: cmd };
 }
@@ -231,7 +286,7 @@ function buildWrappedCommand(nodeBin, trimExec, rawCommand, clientName) {
   const clientFlag = clientName ? \` --client \${clientName}\` : '';
   const runner = \`"\${n}" "\${t}"\${clientFlag} --b64 \${b64}\`;
   // Keep leading \`cd <dir> &&\` outside the subshell so persistent shells preserve their cwd!
-  return split.cdPrefix ? \`\${split.cdPrefix} && \${runner}\` : runner;
+  return split.cdPrefix ? split.cdPrefix + (split.joiner === '\\n' ? '\\n' : ' && ') + runner : runner;
 }
 
 function resolveEventPath(fp, eventCwd) {
