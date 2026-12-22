@@ -71,8 +71,8 @@ function normalizeCommandForDetection(rawCommand: string): string {
   // Strip leading `env`, `time`, `sudo`, `npx`, `pnpx`, `bunx`, `pnpm exec`, `pnpm dlx`
   cmd = cmd.replace(/^(?:(?:sudo|time|env)\s+)+/, '');
   cmd = cmd.replace(/^(?:npx|pnpx|bunx|pnpm\s+(?:exec|dlx)|yarn\s+dlx)\s+(?:-y\s+|--yes\s+)?/, '');
-  // Normalize absolute executable path (e.g. `/opt/homebrew/bin/node --test` -> `node --test`)
-  cmd = cmd.replace(/^(?:\/[^\s/]+)+\/([^\s/]+)(?=\s|$)/, '$1');
+  // Normalize absolute or relative `.bin/` executable path (e.g. `/opt/homebrew/bin/node --test`, `./node_modules/.bin/tsc`)
+  cmd = cmd.replace(/^(?:\.\/node_modules\/\.bin\/|(?:\/[^\s/]+)+\/)([^\s/]+)(?=\s|$)/, '$1');
   return cmd.trim();
 }
 

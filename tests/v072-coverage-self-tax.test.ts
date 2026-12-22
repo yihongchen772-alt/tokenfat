@@ -7,12 +7,18 @@ import { describe, expect, it } from 'vitest';
 import {
   ANTIGRAVITY_HYGIENE_RULE_MD,
   commandSignature,
+  computeBeforeAfterProof,
   computeNetGainReport,
+  detectCompressor,
   discoverMissedSavings,
   estimateSelfOverhead,
+  extractAnchorFromTranscriptFile,
   installHandoffCommands,
   installToolDietHooks,
   isAlreadyCompactDietCommand,
+  isBashCommandAllowedByRules,
+  redactInlineSecrets,
+  runCompressorById,
   shouldAutoDietCommand,
   splitLeadingCd,
   uninstallCrossClientIntegrations,
@@ -251,6 +257,197 @@ describe('v0.7.2 shell-diet coverage, honest discover & lower self-tax', () => {
       });
       expect(report.shellActivity).toEqual({ shellCommands: 3, agentTrimmed: 2 });
       expect(report.directSavedTokens).toBe(0);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('8. audit fixes: permission-match parity, ./node_modules/.bin/tsc, mypy folded count, secret redaction, anchor wrapper cleanup, window/pricing parity & help layout', () => {
+    // 8a. permission-match accepts newline prefixes, inline PATH=... cd, quoted cd paths, while still blocking unallowed/substitutions
+    const rules = {
+      allow: ['Bash(npm test)', 'Bash(node --test:*)', 'Bash(git status:*)'],
+      deny: ['Bash(git status --ignored)'],
+      ask: [],
+    };
+    expect(isBashCommandAllowedByRules('export PATH="/opt/homebrew/bin:$PATH"\nnpm test', rules)).toBe(true);
+    expect(isBashCommandAllowedByRules('PATH="/opt/homebrew/bin:$PATH" cd "/my repo/app" && npm test', rules)).toBe(true);
+    expect(isBashCommandAllowedByRules('export A=1\ncd "/my repo" && node --test tests/a.test.js', rules)).toBe(true);
+    expect(isBashCommandAllowedByRules('export X=$(evil)\nnpm test', rules)).toBe(false);
+    expect(isBashCommandAllowedByRules('export PATH="/x:$PATH"\nrm -rf /', rules)).toBe(false);
+    expect(isBashCommandAllowedByRules('cd "/a\nnpm test"', rules)).toBe(false);
+    expect(isBashCommandAllowedByRules('git status --ignored', rules)).toBe(false);
+
+    // 8b. ./node_modules/.bin/<tool> is recognized by auto-diet and compressor detection
+    expect(shouldAutoDietCommand('./node_modules/.bin/tsc --noEmit')).toBe(true);
+    expect(detectCompressor('./node_modules/.bin/tsc --noEmit')).toBe('tsc');
+
+    // 8c. py-lint counts folded findings accurately when mypy notes appear after diagnostic #40
+    const mypy = [
+      ...Array.from({ length: 50 }, (_, i) => `src/m${i}.py:${i}: error: Bad type [assignment]`),
+      'src/m0.py:1: note: Expected str',
+      'Found 50 errors in 50 files (checked 100 source files)',
+    ].join('\n');
+    const mypyOut = runCompressorById('py-lint' as never, mypy);
+    expect(mypyOut).toContain('py-lint folded: 10 more findings by code: assignment×10');
+    expect(mypyOut).not.toContain('11 more findings');
+
+    // 8d. redactInlineSecrets masks bare env vars, *_TOKEN, *_PASS, AWS_SECRET_ACCESS_KEY, connection URL creds, gh*/sk_live/vcp_
+    const leakedSamples = [
+      ['export MY_TOKEN=supersecretvalue12345', 'supersecretvalue12345'],
+      ['AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'wJalrXUtnFEMI'],
+      ['REDIS_URL=redis://:mysecretpass@localhost:6379', 'mysecretpass'],
+      ['POSTGRES_URL=postgresql://admin:hunter2@db.example.com/prod', 'hunter2'],
+      ['VERCEL_TOKEN=vcp_1234567890abcdef1234567890', 'vcp_1234567890'],
+      ['API_KEY=1234567890abcdef', '1234567890abcdef'],
+      ['DB_PASS=hunter2hunter2', 'hunter2hunter2'],
+      ['TOKEN=abc123def456', 'abc123def456'],
+      ['private_key=my_lowercase_secret_12345', 'my_lowercase_secret_12345'],
+      ['stripe=sk_live_1234567890abcdef1234', 'sk_live_1234567890'],
+      ['oauth=gho_1234567890abcdefghij123456', 'gho_1234567890'],
+    ] as const;
+    for (const [raw, secret] of leakedSamples) {
+      const redacted = redactInlineSecrets(raw);
+      expect(redacted, raw).not.toContain(secret);
+      expect(redacted, raw).toContain('***REDACTED***');
+    }
+    // Harmless fields stay untouched
+    expect(redactInlineSecrets('rawTokens: 12345678, keptTokens: 100')).toBe('rawTokens: 12345678, keptTokens: 100');
+
+    // 8e. compact-anchor strips <bash-input>/<bash-stdout>, ignores truncation markers in constraints, and preserves real tool name
+    const home = mkTmp('tf-v073-');
+    try {
+      const transcript = path.join(home, 'claude.jsonl');
+      const rows = [
+        {
+          type: 'user',
+          sessionId: 's1',
+          cwd: home,
+          message: { role: 'user', content: '<bash-input>npm login</bash-input><bash-stdout>npm notice Log in</bash-stdout>' },
+        },
+        {
+          type: 'user',
+          sessionId: 's1',
+          cwd: home,
+          message: { role: 'user', content: 'Fix auth refresh bug\n[...only the end is shown...]\nNever break existing API.' },
+        },
+        {
+          type: 'assistant',
+          sessionId: 's1',
+          cwd: home,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 'u1', name: 'mcp__browser__open', input: { url: 'https://example.com' } }],
+          },
+        },
+        {
+          type: 'user',
+          sessionId: 's1',
+          cwd: home,
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'u1', is_error: true, content: 'This site is not allowed' }],
+          },
+        },
+      ];
+      fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      const anchor = extractAnchorFromTranscriptFile(transcript, { cwd: home, lang: 'en' });
+      expect(anchor.initialGoal).toContain('Fix auth refresh bug');
+      expect(anchor.initialGoal).not.toContain('npm login');
+      expect(anchor.constraints.some((c) => /only the end is shown/i.test(c))).toBe(false);
+      expect(anchor.constraints.some((c) => /Never break existing API/i.test(c))).toBe(true);
+      expect(anchor.commandSignals.some((c) => c.includes('[FAIL] `mcp__browser__open`'))).toBe(true);
+      expect(anchor.commandSignals.some((c) => c.includes('`tool_result`'))).toBe(false);
+
+      // 8f. gain includes in-window turns from multi-day sessions started before sinceMs, and --compare prices by turn-dominant model
+      const now = Date.now();
+      const day = 86_400_000;
+      const usage = { inputTokens: 100, outputTokens: 100, cacheReadTokens: 0, cacheWrite5mTokens: 0, cacheWrite1hTokens: 0 };
+      const multiDay: NormalizedSession = {
+        id: 'md',
+        agent: 'claude',
+        mode: 'forensic',
+        projectPath: '/p',
+        projectName: 'p',
+        startedAt: now - 40 * day,
+        endedAt: now - 1 * day,
+        model: 'claude-opus-5-5',
+        totalUsage: usage,
+        totalCostUsd: 0,
+        isEstimatedCost: false,
+        turns: [
+          {
+            index: 0,
+            timestamp: now - 40 * day,
+            model: 'claude-opus-5-5',
+            userPromptChars: 0,
+            usage,
+            costUsd: 0,
+            isEstimatedCost: false,
+            contextWindowUsed: 1000,
+            toolCalls: [{ id: 'old', name: 'Bash', command: 'npm test | tail -n 20', resultChars: 100, resultTokens: 25, isError: false }],
+          },
+          {
+            index: 1,
+            timestamp: now - 1 * day,
+            model: 'claude-opus-5-5',
+            userPromptChars: 0,
+            usage,
+            costUsd: 0,
+            isEstimatedCost: false,
+            contextWindowUsed: 1000,
+            toolCalls: [
+              { id: 'new1', name: 'Bash', command: 'npm test | head -n 10', resultChars: 100, resultTokens: 25, isError: false },
+              { id: 'new2', name: 'Bash', command: 'npm test', resultChars: 100, resultTokens: 25, isError: false },
+            ],
+          },
+        ],
+      };
+      const gain = computeNetGainReport(home, { days: 30, sessions: [multiDay] });
+      expect(gain.shellActivity).toEqual({ shellCommands: 2, agentTrimmed: 1 });
+      expect(gain.compoundingAssumptions.pricingModelUsed).toBe('claude-opus-5-5');
+
+      const cheapSess = (id: string): NormalizedSession => ({
+        ...multiDay,
+        id,
+        startedAt: now - 2 * day,
+        endedAt: now - 2 * day,
+        model: 'gemini-4-neon-medium',
+        turns: [
+          { ...multiDay.turns[1], index: 0, timestamp: now - 2 * day, model: 'gemini-4-neon-medium', toolCalls: [] },
+        ],
+      });
+      const opusHeavy: NormalizedSession = {
+        ...multiDay,
+        id: 'opus-heavy',
+        startedAt: now - 1 * day,
+        endedAt: now - 1 * day,
+        turns: Array.from({ length: 5 }, (_, i) => ({
+          ...multiDay.turns[1],
+          index: i,
+          timestamp: now - 1 * day + i * 1000,
+          toolCalls: [],
+        })),
+      };
+      const cmp = computeBeforeAfterProof(
+        [cheapSess('c1'), cheapSess('c2'), opusHeavy],
+        home,
+        new Date(now - 5 * day).toISOString(),
+        'since-flag'
+      );
+      expect(cmp.netGain?.compoundingAssumptions.pricingModelUsed).toBe('claude-opus-5-5');
+
+      // 8g. CLI --help (EN + ZH) places handoff & discover descriptions under their own headers
+      const cli = path.resolve(process.cwd(), 'dist', 'cli.js');
+      for (const flag of [['--help'], ['--zh', '--help']]) {
+        const help = execFileSync(process.execPath, [cli, ...flag], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+        const lines = help.split('\n');
+        const hIdx = lines.findIndex((l) => /^\s*handoff\s/.test(l));
+        const dIdx = lines.findIndex((l) => /^\s*discover\s/.test(l));
+        expect(hIdx).toBeGreaterThan(-1);
+        expect(dIdx).toBeGreaterThan(hIdx + 1);
+        expect(lines[hIdx + 1]).toContain('.tokenfat-handoff.md');
+        expect(lines[dIdx]).toContain('--min-tokens 300');
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

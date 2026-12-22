@@ -113,6 +113,7 @@ export function compressPyLint(raw: string): string {
   const kept: string[] = [];
   const summary: string[] = [];
   let diags = 0;
+  let foldedCount = 0;
   let framesFolded = 0;
 
   for (const line of lines) {
@@ -128,14 +129,16 @@ export function compressPyLint(raw: string): string {
     }
     const m = DIAG_RE.exec(t);
     if (m) {
-      diags++;
-      if (m[4] === 'note' && diags > MAX_VERBATIM) continue;
+      if (m[4] === 'note' && diags >= MAX_VERBATIM) continue;
       // Syntax/parse errors break the whole module: never fold them into the tally
       const isFatal = /\bE9\d\d\b|SyntaxError|invalid-syntax|syntax error|\[syntax\]/i.test(m[5]);
-      if (diags <= MAX_VERBATIM || isFatal) {
-        if (diags > MAX_VERBATIM) diags--; // counted verbatim, not as folded overflow
+      if (diags < MAX_VERBATIM || isFatal) {
+        if (!isFatal) diags++;
+        else if (diags < MAX_VERBATIM) diags++;
         kept.push(line);
       } else {
+        diags++;
+        foldedCount++;
         const code = /\[([\w-]+)\]\s*$/.exec(m[5])?.[1] ?? /^([A-Z]+\d+)\b/.exec(m[5])?.[1] ?? 'other';
         tally.set(code, (tally.get(code) ?? 0) + 1);
       }
@@ -147,7 +150,7 @@ export function compressPyLint(raw: string): string {
   const out: string[] = [...kept];
   if (tally.size > 0) {
     const parts = [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}×${v}`);
-    out.push(`py-lint folded: ${diags - MAX_VERBATIM} more findings by code: ${parts.join(', ')}`);
+    out.push(`py-lint folded: ${foldedCount} more findings by code: ${parts.join(', ')}`);
   }
   if (framesFolded > 0) out.push(`py-lint folded: ${framesFolded} code-frame lines`);
   out.push(...summary);

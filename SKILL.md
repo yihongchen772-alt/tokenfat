@@ -25,5 +25,5 @@ Use this skill when the user wants to save tokens in long sessions, inspect larg
    - Run `npx tokenfat gain` (or `gain --compare` / `--snapshot`) for net savings after subtracting self-overhead.
 
 5. **Install suite or diet heavy MCPs (always preview first; 100% reversible)**:
-   - `npx tokenfat --cure` → `npx tokenfat --cure --apply` (0 persistent MCP by default; optional `--with-mcp`, `--shell-diet`, `--prune-zombies`, `--prune-mcp`; undo with `--uncure`).
+   - `npx tokenfat --cure` → `npx tokenfat --cure --apply` (0 persistent MCP by default; `--no-shell-rewrite`, `--with-mcp`, `--prune-mcp`; undo with `--uncure`).
    - `npx tokenfat --diet-mcp` → `npx tokenfat --diet-mcp --apply` (proxy heavy stdio MCPs behind 2 meta-tools `<=160` tok; undo with `--undiet-mcp`).

@@ -6,6 +6,7 @@ import { getHomeDir } from '../utils/paths.js';
 import { scanAllAgents } from '../parsers/index.js';
 import { runForensicAudit } from '../auditors/index.js';
 import { readLiveActiveSavings } from '../history.js';
+import { resolveDominantModelFromSessions } from '../storage/ledger.js';
 import { exportNutritionCard } from '../renderers/card-svg.js';
 import { digestTarget, type DigestEngineMode } from '../digest/index.js';
 import { readTarget } from '../digest/read.js';
@@ -581,7 +582,9 @@ export async function handleMcpRequest(
         Math.max(1, Date.now() - startMs),
         bundle.warnings
       );
-      report.liveSavings = readLiveActiveSavings(homeDir, days);
+      report.liveSavings = readLiveActiveSavings(homeDir, days, {
+        dominantModel: resolveDominantModelFromSessions(bundle.sessions) || undefined,
+      });
 
       if (action === 'audit') {
         return {

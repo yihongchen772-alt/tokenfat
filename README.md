@@ -70,10 +70,10 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 3. **Net Verified Savings Ledger & Permanent Baselines (M3)**
    - `tokenfat gain` computes **Net Savings = Direct + Conservative 4-turn Compounding − Self-Overhead** using your actual dominant model pricing, with automatic self-tax diagnostics if legacy MCPs are still active.
    - `tokenfat --snapshot [label]` freezes baseline metrics permanently in `~/.tokenfat/baselines.json` so `--compare` and `gain --compare` stay accurate even after 30-day client log rotation.
-4. **20+ Semantic Shell Compressors + Lossless Shadow Spill (`run` / `recall`, M4)**
-   - `tokenfat run -- <cmd>` runs commands with exact exit-code passthrough, folds noisy passing test/build/git/pkg/container logs (preserving 100% of errors and verbatim business diffs), and spills full raw output to `~/.tokenfat/spill/` (24h TTL + 20MB ring cap).
+4. **29 Semantic Shell Compressors + Private Redacted Shadow Spill (`run` / `recall` / `discover`, M4)**
+   - `tokenfat run -- <cmd>` runs commands with exact exit-code passthrough, folds noisy passing test/build/git/pkg/container logs (including Swift/`xcodebuild`/`ruff`/`mypy`, preserving 100% of errors and verbatim business diffs), and spills secret-redacted raw output privately to `~/.tokenfat/spill/` (`0700`/`0600`, 24h TTL + 20MB ring cap).
    - Retrieve any exact slice anytime via `tokenfat recall <id|latest> --grep <pat> -C 2` or `--lines 1-80`.
-   - Default `--cure` leaves Bash commands untouched to preserve `permissions.allow`; opt in to automatic shell compression via `--shell-diet`.
+   - Since v0.7, `--cure --apply` enables allowlist-gated shell compression by default (Claude Code only rewrites commands your own `permissions.allow` rules already permit); pass `--no-shell-rewrite` to disable it. Run `tokenfat discover` to rank uncompressed shell output from real session history.
 5. **0-Dep Lexer Code Digest & Exact Symbol Reader (`--digest` / `read`, M5)**
    - Built-in zero-dependency Tier-0 lexer parses TS/JS/Python/Go/Rust/Java/C/C++ accurately across multiline signatures, comments, and nested blocks.
    - `--digest <path>` builds a line-indexed folder/file skeleton + import dependency graph (`~95%–99%` smaller).
@@ -112,6 +112,7 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 | `npx tokenfat recall <id\|latest> [--grep <pat>] [--lines <a-b>]` | Losslessly retrieve slices from Shadow Spill (`recall --list` to browse) |
 | `npx tokenfat gain [--compare] [--days <n\|all>] [--zh]` | Live Net Verified Savings ledger (real model pricing − self-overhead; alias: `--gain`) |
 | `npx tokenfat handoff [--stdout] [--out <f>] [--next <txt>] [--redact]` | Zero-LLM `<=35`-line `.tokenfat-handoff.md` generator in milliseconds (alias: `--handoff`) |
+| `npx tokenfat discover [--days 30] [--limit 20] [--min-tokens 300] [--json]` | Rank uncompressed shell output from real sessions by tokens (missed savings, next compressors) |
 | `npx tokenfat mcp-proxy [--config <f>] [--idle-ms <n>]` | Run the 2-meta-tool Lazy MCP aggregator proxy (`mcp_search` + `mcp_call`, `<=160 tok`) |
 
 ### Core Flags
@@ -125,7 +126,7 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 | `--anchor [file]` | Extract `<=35`-line Anchor v2 snapshot for current workspace or explicit transcript |
 | `--snapshot [label]` / `--compare` / `--since <YYYY-MM-DD>` | Freeze permanent baseline & run Before-vs-After proof immune to 30d log rotation |
 | `--probe-mcp` | Opt-in L2 stdio MCP schema probe (3s timeout, 24h cache) |
-| `--cure` / `--cure --apply` | Preview or install compression suite (0 default MCP; optional `--with-mcp`, `--shell-diet`) |
+| `--cure` / `--cure --apply` | Preview or install compression suite (0 default MCP; allowlist-gated shell diet on by default; `--no-shell-rewrite`, `--with-mcp`) |
 | `--diet-mcp [--apply]` / `--undiet-mcp` | Preview/migrate heavy stdio MCPs behind `tokenfat-proxy` (`--min-tokens`, `--servers`) or restore |
 | `--prune-zombies` / `--prune-mcp` / `--restore-zombies` | Safely archive 0-call zombie skills & MCPs (add `--apply`; 100% reversible) |
 | `--status` / `--doctor` | Check clients, hooks, Anchor v2, Lazy MCP Proxy, SQLite engine & live savings |

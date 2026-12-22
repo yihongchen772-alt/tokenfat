@@ -3,6 +3,7 @@ import { readActiveSavingsSince, type ActiveSavingsBreakdown } from '../history.
 import {
   computeForensicSliceMetrics,
   computeNetGainReport,
+  resolveDominantModelFromSessions,
   type BaselineAgentSlice,
   type BaselineModelSlice,
   type BaselineSnapshot,
@@ -347,10 +348,7 @@ export function computeBeforeAfterComparison(
     beforeByModel = liveBefore.byModel;
   }
 
-  const topAfterModel = Object.entries(afterMetrics.byModel).sort(
-    (a, b) => b[1].sessions - a[1].sessions
-  )[0]?.[0];
-  const dominantModel = opts.dominantModel || topAfterModel;
+  const dominantModel = opts.dominantModel || resolveDominantModelFromSessions(afterSessions) || undefined;
 
   const activeSavings = readActiveSavingsSince(homeDir, validCutoffMs, { dominantModel });
   const netGain = computeNetGainReport(homeDir, {
@@ -595,7 +593,8 @@ export function renderBeforeAfterReport(cmp: BeforeAfterComparison, lang: Lang):
   }
 
   const a = cmp.activeSavings;
-  const totalHookActions = a.lockfilesBlocked + a.shellTrims + a.anchorsSaved + a.anchorsRestored;
+  const legacyOtherEvents = Math.max(0, a.totalEvents - a.lockfilesBlocked - a.shellTrims);
+  const totalHookActions = a.lockfilesBlocked + a.shellTrims + legacyOtherEvents + a.anchorsSaved + a.anchorsRestored;
   out.push('');
   out.push(c.bold(t(lang, '  Active Hook Events & Net Ledger Since Cutoff:', '  基线以来本地 Hook 实测与净省账本：')));
   if (totalHookActions === 0 && (!cmp.netGain || cmp.netGain.selfOverheadTokens === 0)) {
@@ -612,13 +611,19 @@ export function renderBeforeAfterReport(cmp: BeforeAfterComparison, lang: Lang):
     out.push(
       `    • ${t(lang, 'Lockfiles/Bundles Blocked', '拦截锁文件/压缩包')}: ${c.cyan(String(a.lockfilesBlocked))}   ` +
         `• ${t(lang, 'Lossless Anchors', '无损压缩锚点')}: ${c.cyan(`${a.anchorsSaved} saved / ${a.anchorsRestored} restored`)}   ` +
-        `• ${t(lang, 'Shell Trims', '日志瘦身')}: ${c.cyan(String(a.shellTrims))}`
+        `• ${t(lang, 'Shell Trims', '日志瘦身')}: ${c.cyan(String(a.shellTrims))}` +
+        (legacyOtherEvents > 0
+          ? `   • ${t(lang, 'Other/Legacy', '其他/旧版拦截')}: ${c.cyan(String(legacyOtherEvents))}`
+          : '')
     );
     if (a.rawTokensSaved > 0 || (cmp.netGain && cmp.netGain.selfOverheadTokens > 0)) {
+      const modelTag = cmp.netGain?.compoundingAssumptions.pricingModelUsed
+        ? ` · ${cmp.netGain.compoundingAssumptions.pricingModelUsed}`
+        : '';
       out.push(
         `    • ${t(lang, 'Direct + Conservative Compounded', '直接截省 + 保守复利')}: ` +
           `${c.brightGreen(c.bold(formatTokens(a.compoundedTokensSaved) + ' tok'))} ` +
-          `${c.dim(`(direct ${formatTokens(a.rawTokensSaved)} · ~${formatUsd(a.estimatedUsdSaved)})`)}`
+          `${c.dim(`(direct ${formatTokens(a.rawTokensSaved)} · ~${formatUsd(a.estimatedUsdSaved)}${modelTag})`)}`
       );
     }
     if (cmp.netGain && (cmp.netGain.selfOverheadTokens > 0 || cmp.netGain.grossSavedTokens > 0)) {

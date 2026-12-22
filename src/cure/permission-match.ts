@@ -46,8 +46,9 @@ export function bashPatternMatches(pattern: string, command: string): boolean {
 }
 
 /**
- * True only when every `&&` segment of the command is allowed (a leading `cd <dir>` or
- * `export VAR=...` counts as allowed) and no segment hits a deny or ask rule.
+ * True only when every `&&` / newline segment of the command is allowed (a leading `cd <dir>`,
+ * `PATH=... cd <dir>`, or `export VAR=...` without command substitution counts as allowed) and
+ * no segment hits a deny or ask rule.
  */
 export function isBashCommandAllowedByRules(command: string, rules: BashPermissionRules): boolean {
   const cmd = String(command || '').trim();
@@ -62,13 +63,32 @@ export function isBashCommandAllowedByRules(command: string, rules: BashPermissi
   if (hits(blockers, cmd)) return false;
   if (hits(allow, cmd)) return true;
 
-  const parts = cmd.split('&&').map((s) => s.trim());
+  const balanced = (part: string): boolean => {
+    let quote = '';
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      if (quote) {
+        if (ch === '\\' && quote === '"') i++;
+        else if (ch === quote) quote = '';
+      } else if (ch === '\\') i++;
+      else if (ch === '"' || ch === "'") quote = ch;
+    }
+    return quote === '';
+  };
+  const inlineEnvRe = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)+/;
+  const safeExportRe = /^export\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s&|;<>`]+)(?:\s+|$))+$/;
+
+  const parts = cmd.split(/[ \t]*(?:&&|\n)\s*/).map((s) => s.trim());
   if (parts.length < 2) return false;
   return parts.every((part, i) => {
-    if (!part || hits(blockers, part)) return false;
+    if (!part || !balanced(part) || hits(blockers, part)) return false;
     if (hits(allow, part)) return true;
     const isLeading = i < parts.length - 1;
-    return isLeading && (/^cd\s+\S+$/.test(part) || /^export\s+[A-Za-z_][A-Za-z0-9_]*=/.test(part));
+    if (!isLeading) return false;
+    if (/[`]|\$\(/.test(part)) return false;
+    const withoutEnv = part.replace(inlineEnvRe, '');
+    if (/^cd\s+(?:"[^"]+"|'[^']+'|\S+)$/.test(withoutEnv)) return true;
+    return safeExportRe.test(part);
   });
 }
 

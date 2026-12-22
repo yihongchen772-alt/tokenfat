@@ -82,12 +82,12 @@ export function buildDietPrescription(
       titleEn: `Stop Bash log compounding bombs (save ~${formatUsd(recommendedRtkSavingsUsd)}/mo)`,
       titleZh: `拦截 Bash 终端日志复利爆炸（预计月省 ${formatUsd(recommendedRtkSavingsUsd)}）`,
       detailEn:
-        'Giant test/build outputs are being re-read for 10–30 turns. Pipe verbose commands through `| tail -n 60`, or enable opt-in PreToolUse Shell Diet (`npx tokenfat --cure --apply --shell-diet`) to auto-trim verbose logs while preserving exit codes and full `/tmp/tokenfat-logs/` copies.',
+        'Giant test/build outputs are being re-read for 10–30 turns. Pipe verbose commands through `| tail -n 60`, or run `npx tokenfat --cure --apply` (allowlist-gated shell compression is on by default in v0.7+, preserving exit codes and redacted Shadow Spill logs in `~/.tokenfat/spill/`).',
       detailZh:
-        '大段测试/构建日志被后续十几轮对话反复携带。给高频命令加 `| tail -n 60`，或运行 `npx tokenfat --cure --apply --shell-diet` 开启内置 PreToolUse 日志瘦身（保留精确退出码与完整日志兜底）。',
+        '大段测试/构建日志被后续十几轮对话反复携带。给高频命令加 `| tail -n 60`，或运行 `npx tokenfat --cure --apply --zh`（v0.7 起默认开启白名单门控终端压缩，保留精确退出码与脱敏私密 `~/.tokenfat/spill/` 兜底）。',
       estimatedMonthlySavingsUsd: recommendedRtkSavingsUsd,
       autoApplicable: false,
-      commandHint: 'npx tokenfat --cure --apply --shell-diet',
+      commandHint: 'npx tokenfat --cure --apply',
     });
   }
 

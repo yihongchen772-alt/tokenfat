@@ -18,7 +18,7 @@ const ALREADY_COMPACT_FLAG_REGEX =
  * `git status`, `git log`, package installs (`npm/pnpm/yarn/bun`, `pip/uv`), test runners, linters, builds, file trees, and container build/logs/describe.
  */
 const AUTO_DIET_COMMAND_REGEX =
-  /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|t|run\s+(?:test|build|lint|typecheck|check)|build|lint|typecheck|install|ci|add|i|update|audit)|(?:(?:npx|pnpx|bunx)\s+)?(?:vitest|jest|mocha|tsc|eslint|biome|webpack|vite\s+build|next\s+build)|node\s+(?:.*\s)?--test(?:\s|$)|pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest|pip\s+install)|pip3?\s+install|uv\s+(?:pip\s+install|sync|add)|poetry\s+install|cargo\s+(?:test|nextest|build|clippy|check)|go\s+(?:test|build|vet)|golangci-lint|\.?\/?mvnw?\s+(?:test|package|compile|verify|install)|\.?\/?gradlew?\s+(?:test|build|check|assemble)|git\s+(?:status|log|diff)|find\s+|tree\b|fd\s+|ls\s+-[a-zA-Z]*R|docker(?:\s+compose)?\s+(?:build|logs)|kubectl\s+(?:logs|describe)|git\s+show|swift\s+(?:test|build)|xcodebuild|ruff\s+check|mypy|python3?\s+-m\s+(?:mypy|ruff\s+check))\b/;
+  /^(?:(?:npm|pnpm|yarn|bun)\s+(?:test|t|run\s+(?:test|build|lint|typecheck|check)|build|lint|typecheck|install|ci|add|i|update|audit)|(?:(?:npx|pnpx|bunx)\s+|\.\/node_modules\/\.bin\/)?(?:vitest|jest|mocha|tsc|eslint|biome|webpack|vite\s+build|next\s+build)|node\s+(?:.*\s)?--test(?:\s|$)|pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest|pip\s+install)|pip3?\s+install|uv\s+(?:pip\s+install|sync|add)|poetry\s+install|cargo\s+(?:test|nextest|build|clippy|check)|go\s+(?:test|build|vet)|golangci-lint|\.?\/?mvnw?\s+(?:test|package|compile|verify|install)|\.?\/?gradlew?\s+(?:test|build|check|assemble)|git\s+(?:status|log|diff)|find\s+|tree\b|fd\s+|ls\s+-[a-zA-Z]*R|docker(?:\s+compose)?\s+(?:build|logs)|kubectl\s+(?:logs|describe)|git\s+show|swift\s+(?:test|build)|xcodebuild|ruff\s+check|mypy|python3?\s+-m\s+(?:mypy|ruff\s+check))\b/;
 
 /** Inline env assignments before the tool (`PATH="/x:$PATH" CI=1 npm test`); `$(`/backticks are rejected earlier. */
 const INLINE_ENV_PREFIX_REGEX = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)+/;
@@ -301,7 +301,7 @@ function resolveEventPath(fp, eventCwd) {
  * Generates ~/.tokenfat/claude-tool-diet.mjs (Claude Code PreToolUse hook).
  * - NEVER truncates real source files, docs, JSON/CSV/SQL/logs, or folders (regardless of size!).
  * - ONLY protects against accidental full reads of machine-generated lockfiles & minified bundles when no limit is set.
- * - Bash shell rewriting is OPT-IN (`enableShellRewrite: true` via `--shell-diet`), preserving permissions.allow by default.
+ * - Bash shell rewriting is allowlist-gated and ON by default since v0.7 (`--no-shell-rewrite` disables it).
  */
 export function buildClaudeToolDietHookScript(
   homeDir: string,
@@ -392,7 +392,7 @@ process.exit(0);
  * Generates ~/.tokenfat/agy-tool-diet.mjs (Antigravity PreToolUse hook).
  * - NEVER truncates real source files, docs, JSON/CSV/SQL/logs, or folders (regardless of size!).
  * - ONLY protects against accidental full reads of machine-generated lockfiles & minified bundles when no EndLine is set.
- * - Shell rewriting is OPT-IN (`enableShellRewrite: true` via `--shell-diet`).
+ * - Shell rewriting is ON by default since v0.7 (`--no-shell-rewrite` disables it).
  */
 export function buildAntigravityToolDietHookScript(
   homeDir: string,
@@ -403,7 +403,7 @@ export function buildAntigravityToolDietHookScript(
   const savingsPath = path.join(homeDir, '.tokenfat', 'savings.jsonl');
   const enableShellRewrite = opts?.enableShellRewrite === true;
   return `#!/usr/bin/env node
-// Installed by tokenfat --cure (Antigravity PreToolUse Lockfile Guard${enableShellRewrite ? ' + Opt-in --shell-diet' : ''}; NEVER truncates real files!)
+// Installed by tokenfat --cure (Antigravity PreToolUse Lockfile Guard${enableShellRewrite ? ' + --shell-diet' : ''}; NEVER truncates real files!)
 import fs from 'node:fs';
 import path from 'node:path';
 

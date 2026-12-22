@@ -26,6 +26,7 @@ import {
   buildDemoNetGainReport,
   computeNetGainReport,
   getActiveBaseline,
+  resolveDominantModelFromSessions,
   saveBaselineSnapshot,
 } from './storage/ledger.js';
 import { exportNutritionCard } from './renderers/card-svg.js';
@@ -159,9 +160,9 @@ ${c.bold('一等子命令')}
   mcp-proxy [--config <f>] [--index <f>] [--idle-ms <n>]
                           启动 Lazy MCP 聚合代理（仅 2 个元工具 \`mcp_search\`/\`mcp_call\` ≤160 tok；上游按需懒启动，空闲 120s 自动回收）
   handoff [--out <f>] [--stdout] [--next <文本>] [--redact] [--json]
-  discover [--days 30] [--limit 20] [--json]
-                          扫描真实会话，按 token 排出未被压缩的命令输出（找漏省、定下一个压缩器）
                           零 LLM 成本毫秒级生成 <=35 行 \`.tokenfat-handoff.md\`（汇总 git 分支/diffstat/近期提交 + Anchor v2；别名：--handoff）
+  discover [--days 30] [--limit 20] [--min-tokens 300] [--json]
+                          扫描真实会话，按 token 排出未被压缩的命令输出（找漏省、定下一个压缩器）
 
 ${c.bold('诊断与压缩选项')}
   --demo                  使用内置多客户端演示数据集运行
@@ -248,10 +249,10 @@ ${c.bold('SUBCOMMANDS')}
                           Run the Lazy MCP aggregator proxy (only 2 meta-tools \`mcp_search\`/\`mcp_call\`, <=160 tok;
                           upstream servers spawn lazily on first call and are reclaimed after 120s idle)
   handoff [--out <file>] [--stdout] [--next <text>] [--redact] [--json]
-  discover [--days 30] [--limit 20] [--json]
-                          Rank uncompressed shell output from real sessions by tokens (missed savings, next compressors)
                           Generate a <=35-line \`.tokenfat-handoff.md\` locally in milliseconds at $0 LLM cost
                           (combines git branch/diffstat/recent commits + Anchor v2 state; alias: --handoff)
+  discover [--days 30] [--limit 20] [--min-tokens 300] [--json]
+                          Rank uncompressed shell output from real sessions by tokens (missed savings, next compressors)
 
 ${c.bold('DIAGNOSE & DIGEST OPTIONS')}
   --demo                  Run with realistic multi-agent demo dataset
@@ -2051,7 +2052,9 @@ async function main(): Promise<void> {
     };
   }
   if (!args.demo) {
-    report.liveSavings = readLiveActiveSavings(homeDir, args.days);
+    report.liveSavings = readLiveActiveSavings(homeDir, args.days, {
+      dominantModel: resolveDominantModelFromSessions(report.sessions) || undefined,
+    });
   }
 
   if (args.json) {

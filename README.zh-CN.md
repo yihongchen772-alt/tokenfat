@@ -70,10 +70,10 @@ npx tokenfat gain --compare --zh                  # 7. 查看真实净省账本�
 3. **真实净省账本 `gain` 与永久冻结基线（M3）**
    - `tokenfat gain --zh` 按你实际主力模型单价核算 **净省收益 = 直接截省 + 保守 4 轮复利 − 自身启动税**，若检测到旧版常驻 MCP 还会主动告警止血。
    - `tokenfat --snapshot [标签]` 将基线永久写入 `~/.tokenfat/baselines.json`，彻底免疫 30 天日志滚动；随时 `gain --compare --zh` 或 `--compare --zh` 查看真实前后对比。
-4. **20+ 终端语义压缩器 + 无损落盘回溯（`run` / `recall`，M4）**
-   - `tokenfat run -- <cmd>` 严格透传退出码，智能折叠测试/构建/Git/包管理/容器冗长日志（100% 保留报错行与正经代码 diff），完整原文落盘 `~/.tokenfat/spill/`（24h TTL + 20MB 环形上限）。
+4. **29 个终端语义压缩器 + 私密脱敏落盘回溯（`run` / `recall` / `discover`，M4）**
+   - `tokenfat run -- <cmd>` 严格透传退出码，智能折叠测试/构建/Git/包管理/容器日志（含 Swift/`xcodebuild`/`ruff`/`mypy`，100% 保留报错行与正经代码 diff），将脱敏后的完整原文私密落盘至 `~/.tokenfat/spill/`（`0700`/`0600` 权限，24h TTL + 20MB 环形上限）。
    - 随时用 `tokenfat recall latest --grep FAIL -C 2` 或 `--lines 1-80` 精确召回任意片段。
-   - `--cure` 默认不改写 Bash 命令、保留 `permissions.allow` 白名单；需要实时自动压缩可显式传 `--shell-diet`。
+   - v0.7 起，`--cure --apply` 默认开启白名单门控命令压缩（Claude Code 仅改写你 `permissions.allow` 已放行的命令），传 `--no-shell-rewrite` 可完全关闭；运行 `tokenfat discover --zh` 可扫描真实历史中仍未压缩的高频命令输出。
 5. **0 依赖词法骨架摘要 & 符号级精准直读（`--digest` / `read`，M5）**
    - 内置零依赖 Tier-0 词法状态机，精准解析 TS/JS/Python/Go/Rust/Java/C/C++ 多行签名、注释与嵌套作用域。
    - `--digest <path>` 毫秒级输出整目录/大文件精确行区间与依赖拓扑图（体积直降 95%–99%）。
@@ -117,9 +117,10 @@ npx tokenfat run -- npm test
 npx tokenfat recall --list
 npx tokenfat recall latest --grep FAIL -C 2
 
-# 4. 实时净省账本 & 永久基线前后对比
+# 4. 实时净省账本、漏压扫描 & 永久基线前后对比
 npx tokenfat gain --zh
 npx tokenfat gain --compare --zh
+npx tokenfat discover --zh
 npx tokenfat --snapshot pre-refactor
 
 # 5. 一键安装无感压缩套件（默认 0 常驻 MCP，永不拦人）

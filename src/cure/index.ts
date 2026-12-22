@@ -807,7 +807,9 @@ export async function getInstallStatus(
       handoffCount: handoffFiles.length,
       workspacePatchesTracked: manifest.workspacePatches.length,
     },
-    liveSavings: readLiveActiveSavings(homeDir, 30),
+    liveSavings: readLiveActiveSavings(homeDir, 30, {
+      dominantModel: beforeAfter?.netGain?.compoundingAssumptions.pricingModelUsed,
+    }),
     beforeAfter,
   };
 }

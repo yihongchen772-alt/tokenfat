@@ -315,6 +315,11 @@ function cleanUserText(raw: string): string {
   return String(raw || '')
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '')
     .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/gi, '')
+    .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/gi, '')
+    .replace(/<local-command-stderr>[\s\S]*?<\/local-command-stderr>/gi, '')
+    .replace(/<bash-input>[\s\S]*?<\/bash-input>/gi, '')
+    .replace(/<bash-stdout>[\s\S]*?<\/bash-stdout>/gi, '')
+    .replace(/<bash-stderr>[\s\S]*?<\/bash-stderr>/gi, '')
     .replace(/<command-name>[\s\S]*?<\/command-name>/gi, '')
     .replace(/<command-message>[\s\S]*?<\/command-message>/gi, '')
     .replace(/<command-args>[\s\S]*?<\/command-args>/gi, '')
@@ -1610,6 +1615,7 @@ export function extractAnchorFromTranscriptContent(
   const modifiedFilesOrdered: string[] = []; // oldest -> newest
   const rawCommands: RawCmdEntry[] = [];
   const claudeCmdIndexById = new Map<string, number>();
+  const claudeToolNameById = new Map<string, string>();
   const codexCmdIndexById = new Map<string, number>();
 
   const trimmedContent = content.trim();
@@ -1877,7 +1883,7 @@ export function extractAnchorFromTranscriptContent(
             } else if (Boolean(b.is_error) && outText) {
               rawCommands.push({
                 id: b.tool_use_id,
-                cmd: 'tool_result',
+                cmd: cleanSingleLine(claudeToolNameById.get(b.tool_use_id) || 'tool_result', 40),
                 isError: true,
                 snippet: pickFirstErrorSnippet(outText),
                 priority: 2,
@@ -1910,6 +1916,7 @@ export function extractAnchorFromTranscriptContent(
             assistantStatements.push(b.text);
           }
           if (b.type !== 'tool_use' || typeof b.name !== 'string') continue;
+          if (typeof b.id === 'string') claudeToolNameById.set(b.id, b.name);
           const name = b.name.toLowerCase();
           const input = (b.input && typeof b.input === 'object' ? b.input : {}) as Record<string, unknown>;
           const fp = extractFilePathFromArgs(input);
@@ -2152,6 +2159,7 @@ export function extractAnchorFromTranscriptContent(
     const clauses = splitIntoClauses(userMessages[i]);
     for (const clause of clauses) {
       if (!CONSTRAINT_CUE_REGEX.test(clause)) continue;
+      if (/\bonly the end is shown\b|\boutput truncated\b|\bomitted for brevity\b/i.test(clause)) continue;
       const cleaned = cleanSingleLine(clause, 110);
       const key = cleaned.toLowerCase();
       if (!cleaned || seenConstraints.has(key)) continue;

@@ -1598,7 +1598,7 @@ export interface NetGainOptions {
   maxLedgerBytes?: number;
 }
 
-function resolveDominantModelFromSessions(sessions: NormalizedSession[]): string {
+export function resolveDominantModelFromSessions(sessions: NormalizedSession[]): string {
   const counts = new Map<string, number>();
   for (const s of sessions) {
     if (s.mode !== 'forensic') continue;
@@ -1638,10 +1638,27 @@ export function computeNetGainReport(homeDir: string, opts: NetGainOptions = {})
   const defaultRemainingTurns = opts.defaultRemainingTurns ?? DEFAULT_COMPOUNDING_TURNS;
 
   const forensicSessions = (opts.sessions ?? []).filter(
-    (s) => s.mode === 'forensic' && s.turns.length > 0 && (sinceMs <= 0 || s.startedAt >= sinceMs)
+    (s) =>
+      s.mode === 'forensic' &&
+      s.turns.length > 0 &&
+      (sinceMs <= 0 ||
+        s.startedAt >= sinceMs ||
+        s.endedAt >= sinceMs ||
+        s.turns.some((turn) => turn.timestamp >= sinceMs))
   );
+  const windowTurnInScope = (s: NormalizedSession, turnTs: number): boolean =>
+    sinceMs <= 0 || (turnTs > 0 ? turnTs >= sinceMs : s.endedAt >= sinceMs || s.startedAt >= sinceMs);
   const dominantModel =
-    opts.dominantModel || resolveDominantModelFromSessions(forensicSessions) || 'claude-sonnet-4-6';
+    opts.dominantModel ||
+    resolveDominantModelFromSessions(
+      sinceMs > 0
+        ? forensicSessions.map((s) => ({
+            ...s,
+            turns: s.turns.filter((turn) => windowTurnInScope(s, turn.timestamp)),
+          }))
+        : forensicSessions
+    ) ||
+    'claude-sonnet-4-6';
 
   const archive = readLedgerArchive(homeDir);
   const activeEvents = readActiveGainEvents(homeDir, sinceMs);
@@ -1891,6 +1908,7 @@ export function computeNetGainReport(homeDir: string, opts: NetGainOptions = {})
   let agentTrimmed = 0;
   for (const s of forensicSessions) {
     for (const turn of s.turns) {
+      if (!windowTurnInScope(s, turn.timestamp)) continue;
       for (const call of turn.toolCalls) {
         if (!call.command) continue;
         shellCommands++;
@@ -1912,8 +1930,8 @@ export function computeNetGainReport(homeDir: string, opts: NetGainOptions = {})
     };
   } else if (isNetNegative) {
     remediationHint = {
-      en: `Self-overhead (${selfOverheadTokens} tok) currently exceeds recorded hook savings in this window. Run \`npx tokenfat --cure --apply\` to ensure 0-MCP minimal hygiene, or use \`npx tokenfat --digest <path>\` / \`--shell-diet\` to capture more savings.`,
-      zh: `当前周期内 tokenfat 自身启动税（${selfOverheadTokens} tok）高于已记录的拦截收益。建议运行 \`npx tokenfat --cure --apply --zh\` 确保 0 常驻 MCP 极简模式，或开启 \`--shell-diet\` / 使用 \`--digest\` 放大净收益。`,
+      en: `Self-overhead (${selfOverheadTokens} tok) currently exceeds recorded hook savings in this window. Run \`npx tokenfat --cure --apply\` to ensure 0-MCP minimal hygiene with default shell compression, or use \`npx tokenfat --digest <path>\` to capture more savings.`,
+      zh: `当前周期内 tokenfat 自身启动税（${selfOverheadTokens} tok）高于已记录的拦截收益。建议运行 \`npx tokenfat --cure --apply --zh\` 确保 0 常驻 MCP 与默认终端压缩已开启，或使用 \`npx tokenfat --digest <path>\` 放大净收益。`,
     };
   }
 
