@@ -4,7 +4,7 @@
 
 **Zero-friction context compression, lazy MCP diet, semantic shell trimming & token-waste forensics for AI coding agents.**
 
-100% local, zero-network, `$0` LLM cost: **Zero Startup Tax (`0` default MCP)**, **Net Verified Savings Ledger (`gain` + `--snapshot` + `--compare`)**, **20+ Semantic Shell Compressors + Shadow Spill (`run` / `recall`)**, **0-Dep Lexer Digest & Symbol Reader (`--digest` / `read`)**, **Lazy MCP Proxy (`--diet-mcp` / `mcp-proxy`)**, **5-Client Lossless Anchor v2 & Zero-LLM `/handoff`**, and Apple Health **Token Nutrition Facts** cards for **Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode & Cursor**.
+100% local, zero-network, `$0` LLM cost: **Zero Startup Tax (`0` default MCP)**, **Net Verified Savings Ledger (`gain` + `--snapshot` + `--compare`)**, **29 Semantic Shell Compressors + Shadow Spill (`run` / `recall`)**, **0-Dep Lexer Digest & Symbol Reader (`--digest` / `read`)**, **Lazy MCP Proxy (`--diet-mcp` / `mcp-proxy`)**, **5-Client Lossless Anchor v2 & Zero-LLM `/handoff`**, and Apple Health **Token Nutrition Facts** cards for **Claude Code, Antigravity, Codex, Claude Desktop, Gemini CLI, OpenCode & Cursor**.
 
 **Never blocks your prompts. Never truncates real files or folders you ask to read.**
 
@@ -21,7 +21,7 @@ npx tokenfat                                      # 1. Forensic autopsy across 7
 npx tokenfat --cure --apply                       # 2. Install Anchor v2 (5 clients) + Lockfile Shield (0 default MCP tax)
 npx tokenfat --digest ./src                       # 3. Line-indexed folder skeleton + dep graph (~99% smaller)
 npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff
-npx tokenfat run -- npm test                      # 4. 20+ semantic compressors + lossless `recall`
+npx tokenfat run -- npm test                      # 4. 29 semantic compressors + lossless `recall`
 npx tokenfat --diet-mcp                           # 5. Preview collapsing heavy stdio MCPs to <=160 tok/turn
 npx tokenfat handoff                              # 6. Zero-LLM <=35-line `.tokenfat-handoff.md` in <150ms
 npx tokenfat gain --compare                       # 7. Real Net Verified Savings (model pricing − self-overhead)
@@ -92,7 +92,7 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 | Client | Mode | Local Sources & Active Integrations |
 | :--- | :--- | :--- |
 | **Claude Code** | Full Forensic + Anchor v2 + Hooks + `/handoff` + Lazy Proxy | `~/.claude/projects/**/*.jsonl`, `PreCompact` + `SessionStart(compact)` + non-blocking `UserPromptSubmit` + lockfile `PreToolUse`, secret leak scan, `--diet-mcp` |
-| **Antigravity** | Full Forensic + 0-Token Hooks + Anchor v2 + `/handoff` + Lazy Proxy | `~/.gemini/antigravity*/brain/*/transcript.jsonl`, `PreInvocation` (0-token `user_markdown` + silent anchor refresh), `PreToolUse`, `--diet-mcp`, optional single-tool MCP |
+| **Antigravity** | Full Forensic + 0-Token Hooks + Anchor v2 + `/handoff` + Lazy Proxy | `~/.gemini/antigravity*/brain/*/transcript.jsonl`, `PreInvocation` (0-token `user_markdown` + silent anchor refresh), `PreToolUse` (prefix-safe shell compression for `export PATH=... && npm test` / `PATH=... cd /x && cmd`), `--diet-mcp`, optional single-tool MCP |
 | **Codex (Desktop & CLI)** | Full Forensic + Anchor v2 + `/handoff` + Lazy Proxy | `~/.codex/sessions/**/*.jsonl` + `state_*.sqlite` fallback, `hooks.json`, `AGENTS.md`, `config.toml` (`--diet-mcp` & optional single-tool MCP) |
 | **Gemini CLI** | Full Forensic + Anchor v2 + `/handoff` | `~/.gemini/tmp/*/chats/*.json(l)`, `PreCompress`/`SessionStart` hooks, `GEMINI.md`, `.gemini/commands/handoff.toml` |
 | **Cursor** | Honest Lite + Anchor v2 + `/handoff` | Zero cookie scraping; audits `.cursor/rules` & `state.vscdb` bloat, installs `hooks.json` Anchor v2 & `.cursor/commands/handoff.md` |
@@ -108,7 +108,7 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 | Command | Description |
 | :--- | :--- |
 | `npx tokenfat read <spec> [--symbol <name>] [-i] [-C <n>]` | Exact symbol or line-range reader (`file#Sym`, `file#Class.m`, `file --symbol Sym`, `file:10-45`) |
-| `npx tokenfat run [--compressor <id>] [--raw] -- <cmd...>` | Execute through 20+ semantic compressors (exact exit code + Shadow Spill) |
+| `npx tokenfat run [--compressor <id>] [--raw] -- <cmd...>` | Execute through 29 semantic compressors (exact exit code + Shadow Spill) |
 | `npx tokenfat recall <id\|latest> [--grep <pat>] [--lines <a-b>]` | Losslessly retrieve slices from Shadow Spill (`recall --list` to browse) |
 | `npx tokenfat gain [--compare] [--days <n\|all>] [--zh]` | Live Net Verified Savings ledger (real model pricing − self-overhead; alias: `--gain`) |
 | `npx tokenfat handoff [--stdout] [--out <f>] [--next <txt>] [--redact]` | Zero-LLM `<=35`-line `.tokenfat-handoff.md` generator in milliseconds (alias: `--handoff`) |
@@ -133,6 +133,19 @@ npx tokenfat gain --compare                       # 7. Real Net Verified Savings
 | `--uncure` | Cleanly roll back all hooks, `/handoff`, hygiene rules, MCPs, proxy & workspace patches |
 | `--card [file]` / `--html [file]` / `--redact` / `--json` | Export Retina PNG card, offline HTML drill-down, redacted output, or JSON |
 | `--mcp` / `--mcp-legacy-tools` | Run Stdio MCP server (single-tool `tokenfat` router `<=120 tok`, or legacy 6-tool mode) |
+
+---
+
+## What's New in v0.7.3
+
+- **Consistent dominant-model pricing**: `--status`, `gain`, `--compare`, and MCP audit responses now price live savings with the same resolved dominant model; `--compare` displays the pricing model tag and any legacy/other hook event count.
+- **Multi-day active session window**: `computeNetGainReport` includes sessions spanning the window cutoff (`startedAt`, `endedAt`, or any in-window turn) and filters turns by timestamp for dominant-model pricing and command counts.
+- **Permission matcher parity**: `permission-match.ts` now supports newline-separated segments, per-segment quote-balance checks, quoted `cd` paths, inline env prefixes (`PATH=... cd`), and safe `export` validation (rejecting command substitution).
+- **Local `.bin/` auto-diet detection**: `PreToolUse` recognizes `./node_modules/.bin/` executables (e.g., `vitest`, `jest`, `tsc`, `eslint`, `biome`) to match the compressor router.
+- **Expanded secret redaction**: `redact.ts` covers Stripe live/test keys, GitHub `gh[pousr]_` tokens, credentialed DB/Redis/AMQP URIs, `STRIPE_SECRET_KEY`, `AWS_SECRET_ACCESS_KEY`, Vercel `vcp_` tokens, and case-insensitive / prefix-free `PASSWORD`/`PASS`/`API_KEY`/`TOKEN` assignments.
+- **Accurate `py-lint` / `mypy` folded count**: Fatal syntax errors (kept verbatim) and skipped overflow notes no longer skew the folded finding count.
+- **Anchor v2 / `handoff` noise cleanup**: Strips `<local-command-stdout/stderr>` and `<bash-input/stdout/stderr>` wrapper blocks and tracks Claude tool names by ID during command extraction.
+- **Docs & help parity**: Fixed `discover` / `handoff` help alignment (including `--min-tokens 300`) and aligned docs with v0.7+ default allowlist-gated shell compression (`--no-shell-rewrite` to disable) and 29 specialized semantic compressors (`generic` fallback excluded). Builds on v0.7.2 lower self-tax and prefix-safe Antigravity shell diet.
 
 ---
 

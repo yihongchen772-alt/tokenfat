@@ -4,7 +4,7 @@
 
 **面向 AI 编程工具的零摩擦上下文压缩套件、Lazy MCP 瘦身代理与本地 Token 浪费法医体检。**
 
-100% 纯本地、零联网、0 API 费用：集 **默认 0 常驻 MCP 零开局税**、**实时净省账本（`gain` + `--snapshot` + `--compare`）**、**20+ 终端语义压缩器与无损回溯（`run` / `recall`）**、**0 依赖词法骨架摘要与符号直读（`--digest` / `read`）**、**Lazy MCP Proxy 一键瘦身（`--diet-mcp` / `mcp-proxy`）**、**5 端统一 Anchor v2 与零模型成本 `/handoff`** 以及 **Apple Health 营养成分表卡片** 于一体，支持 **Claude Code、Antigravity、Codex、Claude 桌面端、Gemini CLI、OpenCode 与 Cursor**。
+100% 纯本地、零联网、0 API 费用：集 **默认 0 常驻 MCP 零开局税**、**实时净省账本（`gain` + `--snapshot` + `--compare`）**、**29 个终端语义压缩器与无损回溯（`run` / `recall`）**、**0 依赖词法骨架摘要与符号直读（`--digest` / `read`）**、**Lazy MCP Proxy 一键瘦身（`--diet-mcp` / `mcp-proxy`）**、**5 端统一 Anchor v2 与零模型成本 `/handoff`** 以及 **Apple Health 营养成分表卡片** 于一体，支持 **Claude Code、Antigravity、Codex、Claude 桌面端、Gemini CLI、OpenCode 与 Cursor**。
 
 **永不拦截你发消息。绝不截断你要读的正经大文件或整个文件夹。**
 
@@ -21,7 +21,7 @@ npx tokenfat --zh                                 # 1. 两秒离线体检 7 端�
 npx tokenfat --cure --apply --zh                  # 2. 安装 5 端 Anchor v2 + 锁文件防护（默认 0 常驻 MCP 税）
 npx tokenfat --digest ./src                       # 3. 整目录带行号骨架 + 依赖拓扑地图（体积缩 95%–99%）
 npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff
-npx tokenfat run -- npm test                      # 4. 20+ 语义压缩器 + 无损落盘 `recall` 回溯
+npx tokenfat run -- npm test                      # 4. 29 个语义压缩器 + 无损落盘 `recall` 回溯
 npx tokenfat --diet-mcp --zh                      # 5. 预览把高税 stdio MCP 收拢到 <=160 tok/turn 代理
 npx tokenfat handoff --zh                         # 6. 毫秒级 0 模型成本生成 <=35 行 `.tokenfat-handoff.md`
 npx tokenfat gain --compare --zh                  # 7. 查看真实净省账本（真实单价 − 自身开局税 + 前后对比）
@@ -92,7 +92,7 @@ npx tokenfat gain --compare --zh                  # 7. 查看真实净省账本�
 | 客户端 | 支持形态 | 核心能力 |
 | :--- | :--- | :--- |
 | **Claude Code** | 深度法医 + Anchor v2 + 温和 Hook + `/handoff` + Lazy Proxy | 原生 `PreCompact` + `SessionStart(compact)`、阶梯非阻塞提醒、锁文件 `PreToolUse`、明文密钥红灯、`--diet-mcp` |
-| **Antigravity** | 深度法医 + **0 Token 守卫** + Anchor v2 + `/handoff` + Lazy Proxy | 扫本地 `antigravity*/brain/*/transcript.jsonl`，`PreInvocation` 0 Token 提醒 + 静默锚点刷新、`--diet-mcp`、可选单工具 MCP |
+| **Antigravity** | 深度法医 + **0 Token 守卫** + Anchor v2 + `/handoff` + Lazy Proxy | 扫本地 `antigravity*/brain/*/transcript.jsonl`，`PreInvocation` 0 Token 提醒 + 静默锚点刷新、`PreToolUse` 前缀安全压缩（如 `export PATH=... && npm test` / `PATH=... cd /x && cmd`）、`--diet-mcp`、可选单工具 MCP |
 | **Codex（桌面端 & CLI）** | 深度法医 + Anchor v2 + `/handoff` + Lazy Proxy | 兼容 rollout JSONL + `state_*.sqlite` 兜底、`hooks.json`、`AGENTS.md`、`config.toml`（`--diet-mcp` 与可选单工具 MCP） |
 | **Gemini CLI** | 深度法医 + Anchor v2 + `/handoff` | 兼容 JSON/JSONL、`PreCompress`/`SessionStart` 锚点、`GEMINI.md`、`.gemini/commands/handoff.toml` |
 | **Cursor** | 诚实 Lite + Anchor v2 + `/handoff` | 绝不扒 Cookie；审计规则与 `state.vscdb` 体积、安装 `hooks.json` Anchor v2 与 `.cursor/commands/handoff.md` |
@@ -112,7 +112,7 @@ npx tokenfat --digest ./src
 npx tokenfat read src/cure/handoff.ts --symbol generateDeterministicHandoff --with-imports
 npx tokenfat read src/cli.ts:1-60
 
-# 3. 20+ 语义命令压缩 + Shadow Spill 无损召回
+# 3. 29 个语义命令压缩 + Shadow Spill 无损召回
 npx tokenfat run -- npm test
 npx tokenfat recall --list
 npx tokenfat recall latest --grep FAIL -C 2
@@ -120,12 +120,13 @@ npx tokenfat recall latest --grep FAIL -C 2
 # 4. 实时净省账本、漏压扫描 & 永久基线前后对比
 npx tokenfat gain --zh
 npx tokenfat gain --compare --zh
-npx tokenfat discover --zh
+npx tokenfat discover --days 30 --limit 20 --min-tokens 300 --zh
 npx tokenfat --snapshot pre-refactor
 
-# 5. 一键安装无感压缩套件（默认 0 常驻 MCP，永不拦人）
+# 5. 一键安装无感压缩套件（默认 0 常驻 MCP + 白名单门控压缩；可加 --no-shell-rewrite 关闭）
 npx tokenfat --cure --zh
 npx tokenfat --cure --apply --zh
+npx tokenfat --cure --apply --no-shell-rewrite --zh
 
 # 6. Lazy MCP Proxy 一键给高税 MCP 瘦身（先预览再应用，随时无损还原）
 npx tokenfat --diet-mcp --zh
@@ -142,6 +143,19 @@ npx tokenfat --zh --html tokenfat-report.html
 npx tokenfat --status --zh
 npx tokenfat --uncure --zh
 ```
+
+---
+
+## v0.7.3 更新要点
+
+- **统一主导模型计价口径**：`--status`、`gain`、`--compare` 与 MCP 审计统一使用解析后的主力模型单价；`--compare` 补充显示计价模型标签与旧版/其他拦截计数。
+- **修复多日活跃会话窗口**：`computeNetGainReport` 正确纳入跨窗口边界仍在活跃的会话（按 `startedAt`、`endedAt` 或窗口内轮次判断），并按轮次时间戳过滤主导模型与命令计数。
+- **权限匹配规则对齐**：`permission-match.ts` 补齐换行分段、逐段引号闭合校验、带引号 `cd` 路径、行内环境变量前缀（`PATH=... cd`）以及安全 `export` 校验（拒绝命令替换）。
+- **识别 `./node_modules/.bin/` 本地可执行文件**：`PreToolUse` 自动瘦身 Hook 现与压缩器路由一致，可识别 `./node_modules/.bin/` 下的 `vitest`/`jest`/`tsc`/`eslint`/`biome` 等本地命令。
+- **Spill 与行内脱敏补漏**：`redact.ts` 新增 Stripe live/test、GitHub `gh[pousr]_`、带凭证 DB/Redis/AMQP URI、`STRIPE_SECRET_KEY`、`AWS_SECRET_ACCESS_KEY`、Vercel `vcp_` 及大小写不敏感/无前缀的 `PASSWORD`/`PASS`/`API_KEY`/`TOKEN` 脱敏。
+- **修复 `mypy` / `py-lint` 折叠计数**：显式统计 `foldedCount`，避免原样保留的致命语法错误及跳过的溢出 note 污染折叠计数。
+- **Anchor v2 / `handoff` 包装块净化**：剔除 `<local-command-stdout/stderr>` 与 `<bash-input/stdout/stderr>` 包装噪音，提取命令时按工具 ID 追踪 Claude 工具名。
+- **帮助排版与文档同步**：修正 `discover` / `handoff` 帮助排版（补全 `--min-tokens 300`），同步默认白名单门控终端压缩（`--no-shell-rewrite` 可关闭）及 29 个专用语义压缩器说明（另含 `generic` 兜底），延续 v0.7.2 低启动税与 Antigravity 前缀安全压缩能力。
 
 ---
 
